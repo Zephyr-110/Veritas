@@ -574,7 +574,7 @@ body {
   }
   .market-row > .c-meta { display: none; }
   .market-row > .c-ends { display: flex; grid-area: ends; align-items: center; justify-content: flex-end; }
-  .market-row > .c-pool { display: flex; grid-area: pool; align-items: center; justify-content: flex-end; }
+  .market-row > .c-pool { display: flex; flex-direction: column; grid-area: pool; align-items: flex-end; justify-content: center; }
   .market-row > .c-status {
     display: flex;
     grid-area: status;
