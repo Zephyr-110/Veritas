@@ -15,9 +15,12 @@ import {
   type EvidenceResponse,
   type ListSectionFilter,
   type MarketsPageResponse,
+  type PositionGroupKey,
   type SerializedMarket,
   type SettlementEvidenceDto,
+  type WalletPositionGroupPageDto,
   type WalletPositionItemDto,
+  type WalletPositionsGroupedResponse,
   type WalletPositionsPageResponse,
   type WalletPositionsSummaryDto,
 } from "./market-dto";
@@ -1490,6 +1493,260 @@ export function queryWalletPositionsPage(opts: {
     page,
     pageSize,
     hasMore: offset + items.length < summaryRows.length,
+    syncedAt: syncRow?.synced_at ?? null,
+    source: "sqlite",
+  };
+}
+
+export function classifyWalletPositionRow(
+  row: {
+    status: MarketStatusName;
+    winner: Side | null;
+    startTs: number | null;
+    endTs: number;
+    finishTs: number;
+    yes: bigint;
+    no: bigint;
+    lpShares: bigint;
+    pendingYes: bigint;
+    pendingNo: bigint;
+  },
+  nowSec = Math.floor(Date.now() / 1000)
+): {
+  status: MarketStatusName;
+  isLegacyV1: boolean;
+  isBackfilledVoid: boolean;
+  claimable: bigint;
+  canClaim: boolean;
+  betGroup: "open" | "claimable" | "settled" | null;
+  lpPending: boolean;
+} {
+  const status = deriveIndexedMarketStatus(
+    { status: row.status, startTs: row.startTs, endTs: row.endTs },
+    nowSec
+  );
+  const isLegacyV1 = row.startTs == null || row.startTs <= 0;
+  const isBackfilledVoid = isVoidedStatus(status) && row.finishTs <= 0;
+  const finalized = isFinalizedStatus(status);
+  const hasBetShares = row.yes > 0n || row.no > 0n;
+  const hasLp = row.lpShares > 0n || row.pendingYes > 0n || row.pendingNo > 0n;
+  const claimable =
+    isLegacyV1 || isBackfilledVoid || !finalized
+      ? 0n
+      : claimableOf(
+          { status, winner: row.winner, finishTs: row.finishTs, startTs: row.startTs },
+          { yes: row.yes, no: row.no }
+        );
+  const canClaim = !isLegacyV1 && !isBackfilledVoid && finalized && claimable > 0n;
+
+  let betGroup: "open" | "claimable" | "settled" | null = null;
+  if (!finalized) {
+    if (hasBetShares) betGroup = "open";
+  } else if (canClaim) {
+    betGroup = "claimable";
+  } else if (hasBetShares || !hasLp) {
+    betGroup = "settled";
+  }
+
+  return {
+    status,
+    isLegacyV1,
+    isBackfilledVoid,
+    claimable,
+    canClaim,
+    betGroup,
+    lpPending: hasLp,
+  };
+}
+
+function paginateGroupItems(
+  items: WalletPositionItemDto[],
+  requestedPage: number,
+  pageSize: number
+): WalletPositionGroupPageDto {
+  const total = items.length;
+  const totalPages = total > 0 ? Math.ceil(total / pageSize) : 0;
+  const page = totalPages > 0 ? Math.min(Math.max(1, Math.floor(requestedPage)), totalPages) : 1;
+  const offset = (page - 1) * pageSize;
+  const sliced = items.slice(offset, offset + pageSize);
+  return {
+    items: sliced,
+    total,
+    page,
+    pageSize,
+    totalPages,
+    hasMore: offset + sliced.length < total,
+  };
+}
+
+export function queryWalletPositionsGrouped(opts: {
+  wallet: string;
+  programId?: string;
+  pageSize?: number;
+  pages?: Partial<Record<PositionGroupKey, number>>;
+  nowSec?: number;
+  dbPath?: string;
+}): WalletPositionsGroupedResponse {
+  const db = getServerDb(opts.dbPath);
+  const programId = opts.programId?.trim() || DEFAULT_PROGRAM_ID;
+  const nowSec = opts.nowSec ?? Math.floor(Date.now() / 1000);
+  backfillExpiredV1Markets({ programId, nowSec, dbPath: opts.dbPath });
+  backfillLegacyV1Claimable({ programId, nowSec, dbPath: opts.dbPath });
+  backfillOtherDurationBuckets({ programId, dbPath: opts.dbPath });
+  const pageSize = Math.min(50, Math.max(1, Math.floor(opts.pageSize ?? 10)));
+
+  const allRows = db
+    .prepare<[string, string], WalletPositionJoinRow>(`
+      SELECT
+        m.*,
+        wp.yes_amount AS wp_yes_amount,
+        wp.no_amount AS wp_no_amount,
+        wp.lp_shares AS wp_lp_shares,
+        wp.pending_yes AS wp_pending_yes,
+        wp.pending_no AS wp_pending_no,
+        wp.claimable_amount AS wp_claimable_amount,
+        wp.can_claim AS wp_can_claim,
+        wp.collateral_amount AS wp_collateral_amount,
+        wp.updated_at AS wp_updated_at
+      FROM wallet_positions wp
+      INNER JOIN markets m ON m.address = wp.market_address
+      WHERE wp.wallet = ? AND wp.program_id = ?
+      ORDER BY wp.can_claim DESC, m.expiry DESC
+    `)
+    .all(opts.wallet, programId);
+
+  const summary: WalletPositionsSummaryDto = {
+    totalMarkets: allRows.length,
+    sumYes: 0,
+    sumNo: 0,
+    sumPending: 0,
+    sumOpenEst: 0,
+    claimCount: 0,
+    claimTotal: 0,
+    lpUnclaimed: false,
+  };
+
+  let sumYesAtoms = 0n;
+  let sumNoAtoms = 0n;
+  let sumClaimAtoms = 0n;
+  let sumOpenEst = 0;
+  let summaryDecimals = 6;
+
+  const buckets: Record<PositionGroupKey, WalletPositionItemDto[]> = {
+    open: [],
+    claimable: [],
+    settled: [],
+    lpPending: [],
+  };
+
+  for (const row of allRows) {
+    const yes = BigInt(row.wp_yes_amount);
+    const no = BigInt(row.wp_no_amount);
+    const lpShares = BigInt(row.wp_lp_shares);
+    const pendingYes = BigInt(row.wp_pending_yes);
+    const pendingNo = BigInt(row.wp_pending_no);
+    const winner = (row.winner as Side | null) ?? null;
+
+    const classified = classifyWalletPositionRow(
+      {
+        status: row.status as MarketStatusName,
+        winner,
+        startTs: row.start_ts,
+        endTs: row.end_ts,
+        finishTs: row.finish_ts,
+        yes,
+        no,
+        lpShares,
+        pendingYes,
+        pendingNo,
+      },
+      nowSec
+    );
+
+    summaryDecimals = row.decimals;
+    if (classified.status === "open") {
+      sumYesAtoms += yes;
+      sumNoAtoms += no;
+      const scale = 10 ** row.decimals;
+      const yp = Number.isFinite(row.yes_price) ? Math.min(1, Math.max(0, row.yes_price)) : 0.5;
+      const est = (Number(yes) / scale) * yp + (Number(no) / scale) * (1 - yp);
+      if (Number.isFinite(est) && est > 0) sumOpenEst += est;
+    } else if (classified.status === "resolved") {
+      if (winner === "yes") sumYesAtoms += yes;
+      else if (winner === "no") sumNoAtoms += no;
+    }
+
+    summary.sumPending += Number(
+      toUi(
+        pendingValueOf(
+          { status: classified.status, winner, yesPrice: row.yes_price },
+          { pendingYes, pendingNo }
+        ),
+        row.decimals,
+        4
+      )
+    );
+
+    if (
+      isFinalizedStatus(classified.status) &&
+      !classified.isBackfilledVoid &&
+      !classified.isLegacyV1
+    ) {
+      if (classified.claimable > 0n) {
+        summary.claimCount += 1;
+        sumClaimAtoms += classified.claimable;
+      }
+      if (classified.lpPending) {
+        summary.lpUnclaimed = true;
+      }
+    }
+
+    const dto: WalletPositionItemDto = {
+      market: serializeMarketRow(row, nowSec),
+      yes: row.wp_yes_amount,
+      no: row.wp_no_amount,
+      lpShares: row.wp_lp_shares,
+      pendingYes: row.wp_pending_yes,
+      pendingNo: row.wp_pending_no,
+      claimableAmount: classified.claimable.toString(),
+      canClaim:
+        classified.canClaim ||
+        (!classified.isLegacyV1 &&
+          !classified.isBackfilledVoid &&
+          isFinalizedStatus(classified.status) &&
+          classified.lpPending),
+      collateral: row.wp_collateral_amount,
+      updatedAt: row.wp_updated_at,
+    };
+
+    if (classified.betGroup) {
+      buckets[classified.betGroup].push(dto);
+    }
+    if (classified.lpPending) {
+      buckets.lpPending.push(dto);
+    }
+  }
+
+  summary.sumYes = Number(toUi(sumYesAtoms, summaryDecimals, 2));
+  summary.sumNo = Number(toUi(sumNoAtoms, summaryDecimals, 2));
+  summary.claimTotal = Number(toUi(sumClaimAtoms, summaryDecimals, 2));
+  summary.sumOpenEst = Number(sumOpenEst.toFixed(4));
+
+  const syncRow = db
+    .prepare<[string, string], { synced_at: number }>(
+      "SELECT synced_at FROM wallet_sync_state WHERE wallet = ? AND program_id = ?"
+    )
+    .get(opts.wallet, programId);
+
+  return {
+    groups: {
+      open: paginateGroupItems(buckets.open, opts.pages?.open ?? 1, pageSize),
+      claimable: paginateGroupItems(buckets.claimable, opts.pages?.claimable ?? 1, pageSize),
+      settled: paginateGroupItems(buckets.settled, opts.pages?.settled ?? 1, pageSize),
+      lpPending: paginateGroupItems(buckets.lpPending, opts.pages?.lpPending ?? 1, pageSize),
+    },
+    summary,
+    total: allRows.length,
     syncedAt: syncRow?.synced_at ?? null,
     source: "sqlite",
   };

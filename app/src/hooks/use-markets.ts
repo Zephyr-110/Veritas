@@ -1,7 +1,7 @@
 "use client";
 
 import { useConnection } from "@solana/wallet-adapter-react";
-import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RESOLVE_WINDOW } from "@/lib/constants";
 import type { DurationFilter } from "@/lib/display";
@@ -11,6 +11,8 @@ import {
   deserializePositionItem,
   type ListSectionFilter,
   type MarketsPageResponse,
+  type PositionGroupKey,
+  type WalletPositionsGroupedResponse,
   type WalletPositionsPageResponse,
   type WalletPositionsSummaryDto,
 } from "@/lib/market-dto";
@@ -331,6 +333,168 @@ export function useWalletPositionsPage({
         await query.fetchNextPage();
       }
     },
+    reload,
+  };
+}
+
+export type DeserializedPositionRow = { market: MarketView; position: UserPosition };
+
+export type DeserializedPositionGroupPage = {
+  rows: DeserializedPositionRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  hasMore: boolean;
+};
+
+type DeserializedGroupedPositions = {
+  groups: Record<PositionGroupKey, DeserializedPositionGroupPage>;
+  summary: WalletPositionsSummaryDto;
+  total: number;
+  syncedAt: number | null;
+};
+
+const EMPTY_GROUP_PAGE: DeserializedPositionGroupPage = {
+  rows: EMPTY_POSITIONS,
+  total: 0,
+  page: 1,
+  pageSize: 10,
+  totalPages: 0,
+  hasMore: false,
+};
+
+const EMPTY_GROUPS: Record<PositionGroupKey, DeserializedPositionGroupPage> = {
+  open: EMPTY_GROUP_PAGE,
+  claimable: EMPTY_GROUP_PAGE,
+  settled: EMPTY_GROUP_PAGE,
+  lpPending: EMPTY_GROUP_PAGE,
+};
+
+export function useWalletPositionsGrouped({
+  wallet,
+  programId,
+  pageSize = 10,
+  pages = { open: 1, claimable: 1, settled: 1, lpPending: 1 },
+  enabled = true,
+}: {
+  wallet: string;
+  programId: string;
+  pageSize?: number;
+  pages?: Record<PositionGroupKey, number>;
+  enabled?: boolean;
+}) {
+  const queryClient = useQueryClient();
+  const forceRefreshRef = useRef(false);
+  const lastSeenEpochRef = useRef(txRefreshEpoch);
+  const basePrefix = useMemo(
+    () => ["positions", "grouped", programId, wallet, pageSize] as const,
+    [programId, wallet, pageSize]
+  );
+  const key = useMemo(
+    () =>
+      [
+        ...basePrefix,
+        pages.open,
+        pages.claimable,
+        pages.settled,
+        pages.lpPending,
+      ] as const,
+    [basePrefix, pages.open, pages.claimable, pages.settled, pages.lpPending]
+  );
+
+  const query = useQuery<DeserializedGroupedPositions>({
+    queryKey: key,
+    queryFn: async (): Promise<DeserializedGroupedPositions> => {
+      const hasTxRefresh = lastSeenEpochRef.current < txRefreshEpoch;
+      const refresh = forceRefreshRef.current || hasTxRefresh;
+      if (refresh) {
+        forceRefreshRef.current = false;
+        lastSeenEpochRef.current = txRefreshEpoch;
+      }
+      const params = new URLSearchParams({
+        wallet,
+        programId,
+        grouped: "1",
+        pageSize: String(pageSize),
+        openPage: String(pages.open),
+        claimablePage: String(pages.claimable),
+        settledPage: String(pages.settled),
+        lpPendingPage: String(pages.lpPending),
+      });
+      if (refresh) params.set("refresh", "1");
+      const res = await fetch(`/api/positions?${params.toString()}`, { cache: "no-store" });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const json = (await res.json()) as WalletPositionsGroupedResponse;
+      const deserializeGroup = (
+        g: WalletPositionsGroupedResponse["groups"][PositionGroupKey]
+      ): DeserializedPositionGroupPage => ({
+        rows: g.items.map(deserializePositionItem),
+        total: g.total,
+        page: g.page,
+        pageSize: g.pageSize,
+        totalPages: g.totalPages,
+        hasMore: g.hasMore,
+      });
+      return {
+        groups: {
+          open: deserializeGroup(json.groups.open),
+          claimable: deserializeGroup(json.groups.claimable),
+          settled: deserializeGroup(json.groups.settled),
+          lpPending: deserializeGroup(json.groups.lpPending),
+        },
+        summary: json.summary,
+        total: json.total,
+        syncedAt: json.syncedAt,
+      };
+    },
+    placeholderData: keepPreviousData,
+    enabled: Boolean(wallet && programId && enabled),
+    staleTime: 15_000,
+  });
+
+  const groups = query.data?.groups ?? EMPTY_GROUPS;
+  const allRows = useMemo(() => {
+    const seen = new Set<string>();
+    const out: DeserializedPositionRow[] = [];
+    for (const k of ["open", "claimable", "settled", "lpPending"] as const) {
+      for (const row of groups[k].rows) {
+        const addr = row.market.address.toBase58();
+        if (seen.has(addr)) continue;
+        seen.add(addr);
+        out.push(row);
+      }
+    }
+    return out;
+  }, [groups]);
+
+  const reload = useCallback(
+    async (forceRefresh = false) => {
+      forceRefreshRef.current = forceRefresh;
+      if (forceRefresh) {
+        await queryClient.invalidateQueries({ queryKey: basePrefix });
+      } else {
+        await query.refetch();
+      }
+    },
+    [basePrefix, query, queryClient]
+  );
+
+  const isEnabled = Boolean(wallet && programId && enabled);
+
+  return {
+    groups,
+    allRows,
+    summary: query.data?.summary ?? EMPTY_SUMMARY,
+    total: query.data?.total ?? 0,
+    syncedAt: query.data?.syncedAt ?? null,
+    loading: isEnabled ? query.isPending : false,
+    refreshing: isEnabled && query.isFetching && !query.isPending,
+    updatedAt: query.data?.syncedAt ? query.data.syncedAt * 1000 : query.dataUpdatedAt || null,
+    isStaleError: Boolean(query.error && query.data),
+    error: query.error ? parseTxError(query.error) : null,
     reload,
   };
 }

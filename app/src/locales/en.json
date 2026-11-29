@@ -563,7 +563,15 @@
     "rowAhead": "{side} ahead",
     "rowWinPayout": "Win payout {amount}",
     "rowEstValue": "Est. {amount}",
-    "rowPoolShare": "{pct} of pool"
+    "rowPoolShare": "{pct} of pool",
+    "groupOpen": "Open",
+    "groupClaimable": "Claimable",
+    "groupSettled": "Settled",
+    "groupLpPending": "Liquidity · Pending",
+    "groupLpHistory": "Liquidity · History",
+    "pagePrev": "Previous",
+    "pageNext": "Next",
+    "pageIndicator": "Page {page} / {total}"
   },
   "help": {
     "title": "Veritas: a fast, permissionless prediction market",

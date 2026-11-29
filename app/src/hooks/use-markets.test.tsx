@@ -13,6 +13,7 @@ import {
   useMarketsInfinite,
   useMarketsPage,
   useVisibleVaults,
+  useWalletPositionsGrouped,
   useWalletPositionsPage,
 } from "./use-markets";
 
@@ -250,6 +251,115 @@ describe("use-markets hooks", () => {
     await waitFor(() =>
       expect(fetchMock.mock.calls.some(([url]) => String(url).includes("refresh=1"))).toBe(true)
     );
+    client.clear();
+  });
+
+  it("useWalletPositionsGrouped queries grouped=1 with independent per-group page params", async () => {
+    const openItem: WalletPositionItemDto = {
+      market: { ...makeDto(0), status: "open", winner: null },
+      yes: "2000000",
+      no: "0",
+      lpShares: "0",
+      pendingYes: "0",
+      pendingNo: "0",
+      claimableAmount: "0",
+      canClaim: false,
+      collateral: "25000000",
+      updatedAt: 1_800_000_000,
+    };
+    const settledItemP1: WalletPositionItemDto = {
+      market: makeDto(1),
+      yes: "0",
+      no: "1000000",
+      lpShares: "0",
+      pendingYes: "0",
+      pendingNo: "0",
+      claimableAmount: "0",
+      canClaim: false,
+      collateral: "25000000",
+      updatedAt: 1_800_000_000,
+    };
+    const settledItemP2: WalletPositionItemDto = {
+      market: makeDto(2),
+      yes: "0",
+      no: "3000000",
+      lpShares: "0",
+      pendingYes: "0",
+      pendingNo: "0",
+      claimableAmount: "0",
+      canClaim: false,
+      collateral: "25000000",
+      updatedAt: 1_800_000_000,
+    };
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      const parsed = new URL(url, "http://localhost");
+      const settledPage = Number(parsed.searchParams.get("settledPage") || "1");
+      return {
+        ok: true,
+        json: async () => ({
+          groups: {
+            open: { items: [openItem], total: 1, page: 1, pageSize: 10, totalPages: 1, hasMore: false },
+            claimable: { items: [], total: 0, page: 1, pageSize: 10, totalPages: 0, hasMore: false },
+            settled: {
+              items: settledPage === 2 ? [settledItemP2] : [settledItemP1],
+              total: 11,
+              page: settledPage,
+              pageSize: 10,
+              totalPages: 2,
+              hasMore: settledPage < 2,
+            },
+            lpPending: { items: [], total: 0, page: 1, pageSize: 10, totalPages: 0, hasMore: false },
+          },
+          summary: {
+            totalMarkets: 12,
+            sumYes: 2,
+            sumNo: 0,
+            sumPending: 0,
+            sumOpenEst: 1,
+            claimCount: 0,
+            claimTotal: 0,
+            lpUnclaimed: false,
+          },
+          total: 12,
+          syncedAt: 1_800_000_000,
+          source: "sqlite",
+        }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const wallet = Keypair.generate().publicKey.toBase58();
+
+    const { result, rerender } = renderHook(
+      ({ settledPage }) =>
+        useWalletPositionsGrouped({
+          wallet,
+          programId: DEFAULT_PROGRAM_ID,
+          pageSize: 10,
+          pages: { open: 1, claimable: 1, settled: settledPage, lpPending: 1 },
+        }),
+      { wrapper, initialProps: { settledPage: 1 } }
+    );
+
+    await waitFor(() => expect(result.current.groups.open.total).toBe(1));
+    expect(result.current.groups.settled.total).toBe(11);
+    expect(result.current.groups.settled.rows[0].position.no).toBe(1_000_000n);
+    expect(String(fetchMock.mock.calls[0][0])).toContain("grouped=1");
+    expect(String(fetchMock.mock.calls[0][0])).toContain("settledPage=1");
+
+    rerender({ settledPage: 2 });
+    await waitFor(() => expect(result.current.groups.settled.page).toBe(2));
+    expect(result.current.groups.settled.rows[0].position.no).toBe(3_000_000n);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("settledPage=2"))).toBe(true);
+
+    await act(async () => {
+      await result.current.reload(true);
+    });
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("refresh=1"))).toBe(true);
     client.clear();
   });
 });

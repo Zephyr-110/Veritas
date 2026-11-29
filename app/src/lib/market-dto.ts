@@ -147,6 +147,7 @@ export type WalletPositionsSummaryDto = {
   sumYes: number;
   sumNo: number;
   sumPending: number;
+  sumOpenEst?: number;
   claimCount: number;
   claimTotal: number;
   lpUnclaimed: boolean;
@@ -159,6 +160,25 @@ export type WalletPositionsPageResponse = {
   page: number;
   pageSize: number;
   hasMore: boolean;
+  syncedAt: number | null;
+  source: "sqlite";
+};
+
+export type PositionGroupKey = "open" | "claimable" | "settled" | "lpPending";
+
+export type WalletPositionGroupPageDto = {
+  items: WalletPositionItemDto[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  hasMore: boolean;
+};
+
+export type WalletPositionsGroupedResponse = {
+  groups: Record<PositionGroupKey, WalletPositionGroupPageDto>;
+  summary: WalletPositionsSummaryDto;
+  total: number;
   syncedAt: number | null;
   source: "sqlite";
 };

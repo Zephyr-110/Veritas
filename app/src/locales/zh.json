@@ -563,7 +563,15 @@
     "rowAhead": "{side} 领先",
     "rowWinPayout": "胜可得 {amount}",
     "rowEstValue": "估值 {amount}",
-    "rowPoolShare": "占池 {pct}"
+    "rowPoolShare": "占池 {pct}",
+    "groupOpen": "未结算",
+    "groupClaimable": "待领取",
+    "groupSettled": "已结算",
+    "groupLpPending": "流动性 · 待提取",
+    "groupLpHistory": "流动性 · 已提取",
+    "pagePrev": "上一页",
+    "pageNext": "下一页",
+    "pageIndicator": "第 {page} / {total} 页"
   },
   "help": {
     "title": "Veritas：快速、无需许可的预测市场",

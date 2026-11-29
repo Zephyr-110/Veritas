@@ -23,6 +23,7 @@ vi.mock("@/lib/ruling-evidence", async (importOriginal) => {
 import {
   backfillExpiredV1Markets,
   backfillLegacyV1Claimable,
+  classifyWalletPositionRow,
   clearEvidenceHealStateForTests,
   closeServerDb,
   deriveIndexedMarketStatus,
@@ -30,6 +31,7 @@ import {
   healSettlementEvidenceOnDemand,
   queryMarketsPage,
   querySettlementEvidence,
+  queryWalletPositionsGrouped,
   queryWalletPositionsPage,
   syncWalletPositionsOnDemand,
   upsertSettlementEvidence,
@@ -999,5 +1001,329 @@ describe("server-db & API routes", () => {
 
     expect(syncedV1).toEqual({ claimable_amount: "0", can_claim: 0 });
     expect(syncedV2).toEqual({ claimable_amount: "5000000", can_claim: 1 });
+  });
+
+  it("classifies wallet positions into open, claimable, settled, and lpPending while keeping settled v1 out of claimable", () => {
+    const nowSec = 1_800_000_000;
+
+    // Pure classification matrix across all 4 server-side groups + P1 v1 guard
+    expect(
+      classifyWalletPositionRow(
+        {
+          status: "open",
+          winner: null,
+          startTs: nowSec - 300,
+          endTs: nowSec + 600,
+          finishTs: 0,
+          yes: 2_000_000n,
+          no: 0n,
+          lpShares: 0n,
+          pendingYes: 0n,
+          pendingNo: 0n,
+        },
+        nowSec
+      )
+    ).toMatchObject({ betGroup: "open", lpPending: false, canClaim: false });
+
+    expect(
+      classifyWalletPositionRow(
+        {
+          status: "resolved",
+          winner: "yes",
+          startTs: nowSec - 1_800,
+          endTs: nowSec - 900,
+          finishTs: nowSec - 890,
+          yes: 4_000_000n,
+          no: 0n,
+          lpShares: 0n,
+          pendingYes: 0n,
+          pendingNo: 0n,
+        },
+        nowSec
+      )
+    ).toMatchObject({ betGroup: "claimable", lpPending: false, canClaim: true, claimable: 4_000_000n });
+
+    // P1 regression guard: v1 settled market (startTs null) NEVER enters claimable
+    expect(
+      classifyWalletPositionRow(
+        {
+          status: "resolved",
+          winner: "yes",
+          startTs: null,
+          endTs: nowSec - 900,
+          finishTs: nowSec - 890,
+          yes: 9_720_000n,
+          no: 0n,
+          lpShares: 0n,
+          pendingYes: 0n,
+          pendingNo: 0n,
+        },
+        nowSec
+      )
+    ).toMatchObject({ betGroup: "settled", lpPending: false, canClaim: false, claimable: 0n, isLegacyV1: true });
+
+    // Already-claimed finalized row (0 bet, 0 LP) still belongs in settled
+    expect(
+      classifyWalletPositionRow(
+        {
+          status: "resolved",
+          winner: "yes",
+          startTs: nowSec - 1_800,
+          endTs: nowSec - 900,
+          finishTs: nowSec - 890,
+          yes: 0n,
+          no: 0n,
+          lpShares: 0n,
+          pendingYes: 0n,
+          pendingNo: 0n,
+        },
+        nowSec
+      )
+    ).toMatchObject({ betGroup: "settled", lpPending: false, canClaim: false });
+
+    // Derived backfilled v1 void (finishTs=0) -> settled, never claimable
+    expect(
+      classifyWalletPositionRow(
+        {
+          status: "open",
+          winner: null,
+          startTs: null,
+          endTs: nowSec - 200_000,
+          finishTs: 0,
+          yes: 5_000_000n,
+          no: 5_000_000n,
+          lpShares: 0n,
+          pendingYes: 0n,
+          pendingNo: 0n,
+        },
+        nowSec
+      )
+    ).toMatchObject({
+      status: "windowBurn",
+      betGroup: "settled",
+      canClaim: false,
+      claimable: 0n,
+      isBackfilledVoid: true,
+    });
+
+    // Dual membership: open market with both bet + LP enters BOTH open and lpPending
+    expect(
+      classifyWalletPositionRow(
+        {
+          status: "open",
+          winner: null,
+          startTs: nowSec - 300,
+          endTs: nowSec + 600,
+          finishTs: 0,
+          yes: 1_000_000n,
+          no: 0n,
+          lpShares: 5_000_000n,
+          pendingYes: 0n,
+          pendingNo: 0n,
+        },
+        nowSec
+      )
+    ).toMatchObject({ betGroup: "open", lpPending: true });
+
+    // LP-only row (no yes/no bet shares) enters lpPending only, not bet groups
+    expect(
+      classifyWalletPositionRow(
+        {
+          status: "resolved",
+          winner: "yes",
+          startTs: nowSec - 1_800,
+          endTs: nowSec - 900,
+          finishTs: nowSec - 890,
+          yes: 0n,
+          no: 0n,
+          lpShares: 5_000_000n,
+          pendingYes: 250_000n,
+          pendingNo: 0n,
+        },
+        nowSec
+      )
+    ).toMatchObject({ betGroup: null, lpPending: true });
+
+    // End-to-end DB check via queryWalletPositionsGrouped
+    const addresses = seedMarkets(dbPath, 20, nowSec);
+    const db = getServerDb(dbPath);
+    const wallet = Keypair.generate().publicKey.toBase58();
+
+    const openBetAndLp = addresses[0]; // open
+    const v2ClaimableYes = addresses[12]; // resolved, winner = yes
+    const v2SettledLost = addresses[13]; // resolved, winner = no (will hold YES -> lost)
+    const v1SettledPoisoned = addresses[14]; // resolved, winner = yes -> set start_ts = NULL
+    const v2VoidClaimable = addresses[15]; // set staleBurn + finish_ts > 0
+    const v2LpOnlyResolved = addresses[16]; // resolved, winner = yes -> lpShares only
+
+    db.prepare("UPDATE markets SET start_ts = NULL WHERE address = ?").run(v1SettledPoisoned);
+    db.prepare(
+      "UPDATE markets SET status = 'staleBurn', winner = NULL, finish_ts = ? WHERE address = ?"
+    ).run(nowSec - 100, v2VoidClaimable);
+
+    const insertPos = db.prepare(`
+      INSERT INTO wallet_positions (
+        wallet, market_address, program_id, yes_amount, no_amount, lp_shares,
+        pending_yes, pending_no, claimable_amount, can_claim, collateral_amount, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '0', ?)
+    `);
+    insertPos.run(wallet, openBetAndLp, DEFAULT_PROGRAM_ID, "3000000", "0", "4000000", "100000", "0", "0", 0, nowSec);
+    insertPos.run(wallet, v2ClaimableYes, DEFAULT_PROGRAM_ID, "5000000", "0", "0", "0", "0", "5000000", 1, nowSec);
+    insertPos.run(wallet, v2SettledLost, DEFAULT_PROGRAM_ID, "2000000", "0", "0", "0", "0", "0", 0, nowSec);
+    // Deliberately pre-poisoned v1 settled row with can_claim=1
+    insertPos.run(wallet, v1SettledPoisoned, DEFAULT_PROGRAM_ID, "9720000", "0", "0", "0", "0", "9720000", 1, nowSec);
+    insertPos.run(wallet, v2VoidClaimable, DEFAULT_PROGRAM_ID, "4000000", "2000000", "0", "0", "0", "3000000", 1, nowSec);
+    insertPos.run(wallet, v2LpOnlyResolved, DEFAULT_PROGRAM_ID, "0", "0", "6000000", "0", "500000", "0", 1, nowSec);
+
+    const grouped = queryWalletPositionsGrouped({
+      wallet,
+      programId: DEFAULT_PROGRAM_ID,
+      pageSize: 10,
+      nowSec,
+      dbPath,
+    });
+
+    expect(grouped.groups.open.items.map((i) => i.market.address)).toEqual([openBetAndLp]);
+    expect(grouped.groups.claimable.items.map((i) => i.market.address).sort()).toEqual(
+      [v2ClaimableYes, v2VoidClaimable].sort()
+    );
+    expect(grouped.groups.settled.items.map((i) => i.market.address).sort()).toEqual(
+      [v2SettledLost, v1SettledPoisoned].sort()
+    );
+    expect(grouped.groups.lpPending.items.map((i) => i.market.address).sort()).toEqual(
+      [openBetAndLp, v2LpOnlyResolved].sort()
+    );
+
+    // P1 guarantee: v1 row never appears in claimable and has claimableAmount='0', canClaim=false
+    const v1Item = grouped.groups.settled.items.find((i) => i.market.address === v1SettledPoisoned);
+    expect(v1Item).toBeDefined();
+    expect(v1Item?.canClaim).toBe(false);
+    expect(v1Item?.claimableAmount).toBe("0");
+    expect(grouped.summary.claimCount).toBe(2);
+    expect(grouped.summary.claimTotal).toBe(8); // 5 + 3, excludes v1 9.72
+    expect(grouped.summary.lpUnclaimed).toBe(true);
+    expect(grouped.summary.sumOpenEst).toBeCloseTo(1.5, 4); // 3 YES * 0.5
+  });
+
+  it("supports independent server-side per-group pagination on /api/positions?grouped=1 while preserving flat mode", async () => {
+    const nowSec = 1_800_000_000;
+    const addresses = seedMarkets(dbPath, 30, nowSec);
+    const db = getServerDb(dbPath);
+    const wallet = Keypair.generate().publicKey.toBase58();
+
+    const insertPos = db.prepare(`
+      INSERT INTO wallet_positions (
+        wallet, market_address, program_id, yes_amount, no_amount, lp_shares,
+        pending_yes, pending_no, claimable_amount, can_claim, collateral_amount, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, '0', '0', ?, ?, '0', ?)
+    `);
+
+    const tx = db.transaction(() => {
+      // 3 open bets (2 of which also have LP)
+      for (let i = 0; i < 3; i += 1) {
+        insertPos.run(
+          wallet,
+          addresses[i],
+          DEFAULT_PROGRAM_ID,
+          "1000000",
+          "0",
+          i < 2 ? "2000000" : "0",
+          "0",
+          0,
+          nowSec
+        );
+      }
+      // 1 claimable (i = 12, resolved winner = yes -> hold YES)
+      insertPos.run(wallet, addresses[12], DEFAULT_PROGRAM_ID, "5000000", "0", "0", "5000000", 1, nowSec);
+      // 12 settled (i = 13..24 -> hold losing side so claimable=0)
+      for (let i = 13; i < 25; i += 1) {
+        const winnerIsYes = i % 2 === 0;
+        insertPos.run(
+          wallet,
+          addresses[i],
+          DEFAULT_PROGRAM_ID,
+          winnerIsYes ? "0" : "1000000",
+          winnerIsYes ? "1000000" : "0",
+          "0",
+          "0",
+          0,
+          nowSec
+        );
+      }
+    });
+    tx();
+
+    // Grouped page 1 (default pageSize = 10)
+    const res1 = await getPositionsApi(
+      new Request(`http://localhost/api/positions?wallet=${wallet}&programId=${DEFAULT_PROGRAM_ID}&grouped=1`)
+    );
+    expect(res1.status).toBe(200);
+    const json1 = await res1.json();
+    expect(json1.groups.open.total).toBe(3);
+    expect(json1.groups.open.items).toHaveLength(3);
+    expect(json1.groups.open.totalPages).toBe(1);
+    expect(json1.groups.claimable.total).toBe(1);
+    expect(json1.groups.lpPending.total).toBe(2);
+    expect(json1.groups.settled.total).toBe(12);
+    expect(json1.groups.settled.page).toBe(1);
+    expect(json1.groups.settled.totalPages).toBe(2);
+    expect(json1.groups.settled.hasMore).toBe(true);
+    expect(json1.groups.settled.items).toHaveLength(10);
+    // Intra-group ordering preserved (expiry DESC)
+    expect(json1.groups.settled.items[0].market.expiry).toBeGreaterThan(
+      json1.groups.settled.items[1].market.expiry
+    );
+
+    // Flip only settledPage=2 while open stays at page 1
+    const res2 = await getPositionsApi(
+      new Request(
+        `http://localhost/api/positions?wallet=${wallet}&programId=${DEFAULT_PROGRAM_ID}&grouped=1&settledPage=2&openPage=1`
+      )
+    );
+    expect(res2.status).toBe(200);
+    const json2 = await res2.json();
+    expect(json2.groups.settled.page).toBe(2);
+    expect(json2.groups.settled.items).toHaveLength(2);
+    expect(json2.groups.settled.hasMore).toBe(false);
+    expect(json2.groups.open.page).toBe(1);
+    expect(json2.groups.open.items).toHaveLength(3);
+
+    const p1Ids = new Set(json1.groups.settled.items.map((x: { market: { address: string } }) => x.market.address));
+    const p2Ids = json2.groups.settled.items.map((x: { market: { address: string } }) => x.market.address);
+    for (const id of p2Ids) {
+      expect(p1Ids.has(id)).toBe(false);
+    }
+
+    // Out-of-range page clamps cleanly to last page
+    const resClamp = await getPositionsApi(
+      new Request(
+        `http://localhost/api/positions?wallet=${wallet}&programId=${DEFAULT_PROGRAM_ID}&grouped=1&settledPage=99`
+      )
+    );
+    expect(resClamp.status).toBe(200);
+    const jsonClamp = await resClamp.json();
+    expect(jsonClamp.groups.settled.page).toBe(2);
+    expect(jsonClamp.groups.settled.items).toHaveLength(2);
+
+    // Malformed page param rejected with 400
+    const resBad = await getPositionsApi(
+      new Request(
+        `http://localhost/api/positions?wallet=${wallet}&programId=${DEFAULT_PROGRAM_ID}&grouped=1&settledPage=abc`
+      )
+    );
+    expect(resBad.status).toBe(400);
+
+    // Flat mode (without grouped param) remains backwards compatible
+    const resFlat = await getPositionsApi(
+      new Request(
+        `http://localhost/api/positions?wallet=${wallet}&programId=${DEFAULT_PROGRAM_ID}&page=1&pageSize=10`
+      )
+    );
+    expect(resFlat.status).toBe(200);
+    const jsonFlat = await resFlat.json();
+    expect(jsonFlat.groups).toBeUndefined();
+    expect(jsonFlat.items).toHaveLength(10);
+    expect(jsonFlat.total).toBe(16);
+    expect(jsonFlat.hasMore).toBe(true);
   });
 });

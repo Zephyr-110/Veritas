@@ -7,12 +7,18 @@ import { PublicKey } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { ExternalLink, Eye, EyeOff } from "lucide-react";
 import { useFeeds } from "@/hooks/use-feeds";
-import { useMarketPhaseTime, useWalletPositionsPage } from "@/hooks/use-markets";
+import {
+  useMarketPhaseTime,
+  useWalletPositionsGrouped,
+  type DeserializedPositionGroupPage,
+  type DeserializedPositionRow,
+} from "@/hooks/use-markets";
 import { useProgram } from "@/hooks/use-program";
 import { useWalletBalance } from "@/hooks/use-wallet-balance";
 import { maskAmount, useBalanceVisibility } from "@/hooks/use-balance-visibility";
 import { subscribeAccountsWithFallback, type SyncMode } from "@/lib/account-sync";
 import { isQuoteStale } from "@/lib/chainlink";
+import type { PositionGroupKey } from "@/lib/market-dto";
 import {
   claimableOf,
   isFinalizedStatus,
@@ -38,10 +44,16 @@ import { MeSkeleton } from "@/components/skeletons";
 import { useT } from "@/i18n/provider";
 import { COLLATERAL_SYMBOL } from "@/lib/constants";
 
-type Row = { market: MarketView; position: UserPosition };
+type Row = DeserializedPositionRow;
+type BetGroupKey = "open" | "claimable" | "settled";
 
-const POS_GRID_CLS =
-  "grid grid-cols-2 gap-x-4 gap-y-3 lg:grid-cols-[minmax(13rem,1.9fr)_minmax(6.5rem,0.9fr)_minmax(6.5rem,0.9fr)_minmax(7rem,0.95fr)_minmax(7.5rem,1fr)_minmax(8.5rem,1.2fr)_5rem] lg:items-center";
+const GROUP_PAGE_SIZE = 10;
+
+const BET_GRID_CLS =
+  "grid grid-cols-2 gap-x-4 gap-y-3 lg:grid-cols-[minmax(14rem,2fr)_minmax(6.5rem,0.9fr)_minmax(6.5rem,0.9fr)_minmax(9rem,1.25fr)_5.5rem] lg:items-center";
+
+const LP_GRID_CLS =
+  "grid grid-cols-2 gap-x-4 gap-y-3 lg:grid-cols-[minmax(15rem,2.2fr)_minmax(8rem,1fr)_minmax(9.5rem,1.2fr)_5.5rem] lg:items-center";
 
 function formatPoolSharePct(lpShares: bigint, totalLpShares: bigint): string | null {
   if (lpShares <= 0n || totalLpShares <= 0n) return null;
@@ -96,28 +108,67 @@ function GuideStep({
   );
 }
 
-function HeaderCell({
-  labelKey,
-  value,
-  accent,
-  className,
-}: {
-  labelKey: string;
-  value: string;
-  accent?: boolean;
-  className?: string;
-}) {
+function GroupHeading({ titleKey, total }: { titleKey: string; total?: number }) {
   return (
-    <div className={className}>
-      <div className="text-[11px] text-zinc-500">
-        <StableText k={labelKey} />
-      </div>
-      <div className={"num mt-0.5 text-[15px] font-medium " + (accent ? "num-accent" : "text-white")}>
-        {value}
+    <h3 className="flex items-center gap-2 text-sm font-medium text-white">
+      <StableText k={titleKey} />
+      {total != null ? (
+        <span className="num border border-[var(--hair)] bg-[var(--seg-bg)] px-1.5 py-0.5 text-[11px] text-zinc-400">
+          {total}
+        </span>
+      ) : null}
+    </h3>
+  );
+}
+
+function GroupPagination({
+  groupKey,
+  page,
+  totalPages,
+  onPageChange,
+}: {
+  groupKey: string;
+  page: number;
+  totalPages: number;
+  onPageChange: (next: number) => void;
+}) {
+  if (totalPages <= 1) return null;
+  return (
+    <div
+      data-testid={`me-pagination-${groupKey}`}
+      className="flex items-center justify-between gap-3 border-t border-[var(--hair)] bg-[var(--seg-bg)] px-5 py-3 text-xs"
+    >
+      <span className="num text-zinc-400">
+        <StableText k="me.pageIndicator" vars={{ page, total: totalPages }} />
+      </span>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          disabled={page <= 1}
+          onClick={() => onPageChange(Math.max(1, page - 1))}
+          className="border border-[var(--hair)] px-2.5 py-1 text-xs text-zinc-300 transition hover:border-[var(--line)] hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <StableText k="me.pagePrev" align="center" />
+        </button>
+        <button
+          type="button"
+          disabled={page >= totalPages}
+          onClick={() => onPageChange(Math.min(totalPages, page + 1))}
+          className="border border-[var(--hair)] px-2.5 py-1 text-xs text-zinc-300 transition hover:border-[var(--line)] hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <StableText k="me.pageNext" align="center" />
+        </button>
       </div>
     </div>
   );
 }
+
+const DEFAULT_GROUP_PAGES: Record<PositionGroupKey, number> = {
+  open: 1,
+  claimable: 1,
+  settled: 1,
+  lpPending: 1,
+};
 
 export default function MePage() {
   const {
@@ -142,17 +193,35 @@ export default function MePage() {
   const { quotes, ready: quotesReady } = useFeeds();
   const [guideOpen, setGuideOpen] = useState(true);
   const [syncMode, setSyncMode] = useState<SyncMode>("live");
+  const [groupPages, setGroupPages] = useState<Record<PositionGroupKey, number>>(DEFAULT_GROUP_PAGES);
+  const [historyPage, setHistoryPage] = useState(1);
   const programId = program?.programId.toBase58() ?? "";
   const wallet = effectivePublicKey?.toBase58() ?? "";
 
-  const positionsQuery = useWalletPositionsPage({
+  useEffect(() => {
+    setGroupPages(DEFAULT_GROUP_PAGES);
+    setHistoryPage(1);
+  }, [wallet, programId]);
+
+  const setGroupPage = (key: PositionGroupKey, next: number) => {
+    setGroupPages((prev) => (prev[key] === next ? prev : { ...prev, [key]: next }));
+  };
+
+  const positionsQuery = useWalletPositionsGrouped({
     wallet,
     programId,
-    pageSize: 30,
+    pageSize: GROUP_PAGE_SIZE,
+    pages: groupPages,
     enabled: Boolean(program && effectivePublicKey),
   });
-  const rows: Row[] = positionsQuery.rows;
+  const groups = positionsQuery.groups;
+  const rows: Row[] = positionsQuery.allRows;
   const summary = positionsQuery.summary;
+  const hasAnyPosition =
+    groups.open.total > 0 ||
+    groups.claimable.total > 0 ||
+    groups.settled.total > 0 ||
+    groups.lpPending.total > 0;
   const phaseMarkets = useMemo(() => rows.map((r) => r.market), [rows]);
   const now = useMarketPhaseTime(phaseMarkets);
 
@@ -216,15 +285,15 @@ export default function MePage() {
   const redemptions = redemptionsQuery.data ?? [];
   const busy = (Boolean(effectivePublicKey) && positionsQuery.loading) || redemptionsQuery.isPending;
 
-  const openPositionEstUsdt = useMemo(
-    () => rows.reduce((acc, { market, position }) => acc + rowEstimateUsdt(market, position, now), 0),
-    [rows, now]
-  );
-
-  const totalLpUi = useMemo(
-    () => rows.reduce((acc, { market, position }) => acc + Number(toUi(position.lpShares, market.decimals, 2)), 0),
-    [rows]
-  );
+  const openPositionEstUsdt = useMemo(() => {
+    if (groups.open.total > groups.open.rows.length && summary.sumOpenEst != null) {
+      return summary.sumOpenEst;
+    }
+    return groups.open.rows.reduce(
+      (acc, { market, position }) => acc + rowEstimateUsdt(market, position, now),
+      0
+    );
+  }, [groups.open.rows, groups.open.total, now, summary.sumOpenEst]);
 
   if (!effectivePublicKey) {
     return (
@@ -296,7 +365,7 @@ export default function MePage() {
       </div>
     );
   }
-  if (positionsQuery.error && !rows.length) {
+  if (positionsQuery.error && !hasAnyPosition) {
     return (
       <StateBlock
         kind="error"
@@ -309,7 +378,7 @@ export default function MePage() {
       />
     );
   }
-  if (busy && !rows.length) {
+  if (busy && !hasAnyPosition) {
     return <MeSkeleton />;
   }
 
@@ -342,7 +411,7 @@ export default function MePage() {
           refreshing={positionsQuery.refreshing || walletBalance.refreshing}
           staleError={Boolean(
             positionsQuery.isStaleError ||
-              (positionsQuery.error && rows.length > 0) ||
+              (positionsQuery.error && hasAnyPosition) ||
               syncMode === "stale" ||
               walletBalance.stale ||
               Boolean(walletBalance.error && !walletBalance.data) ||
@@ -535,11 +604,11 @@ export default function MePage() {
       </section>
 
       <Reveal>
-        <section className="stack-3">
+        <section className="stack-4">
           <h2 className="section-title">
             <StableText k="me.positions" />
           </h2>
-          {rows.length ? (
+          {hasAnyPosition ? (
             <>
               {claimCount > 0 || lpUnclaimed ? (
                 <div onMouseMove={onSpot} className="surface stack-2 p-4">
@@ -560,307 +629,403 @@ export default function MePage() {
                 </div>
               ) : null}
 
-              <div className="surface overflow-hidden">
-                <div
-                  data-testid="me-positions-header"
-                  className={`${POS_GRID_CLS} border-b border-[var(--line)] bg-[var(--seg-bg)] px-5 py-4`}
-                >
-                  <HeaderCell
-                    labelKey="me.sumMarkets"
-                    value={String(summary.totalMarkets)}
-                    className="col-span-2 lg:col-span-1"
-                  />
-                  <HeaderCell labelKey="me.sumYes" value={summary.sumYes.toFixed(2)} />
-                  <HeaderCell labelKey="me.sumNo" value={summary.sumNo.toFixed(2)} />
-                  <HeaderCell labelKey="me.shares" value={totalLpUi.toFixed(2)} />
-                  <HeaderCell
-                    labelKey="me.sumMakerPending"
-                    value={summary.sumPending.toFixed(4)}
-                    accent={summary.sumPending > 0}
-                  />
-                  <HeaderCell
-                    labelKey="me.sumRedeemable"
-                    value={`${claimTotal.toFixed(2)} ${COLLATERAL_SYMBOL}`}
-                    accent={claimTotal > 0}
-                  />
-                  <div className="hidden text-right text-[11px] text-zinc-500 lg:block">
-                    <StableText k="common.action" align="end" />
-                  </div>
-                </div>
+              {(
+                [
+                  { key: "open", titleKey: "me.groupOpen", data: groups.open },
+                  { key: "claimable", titleKey: "me.groupClaimable", data: groups.claimable },
+                  { key: "settled", titleKey: "me.groupSettled", data: groups.settled },
+                ] as Array<{
+                  key: BetGroupKey;
+                  titleKey: string;
+                  data: DeserializedPositionGroupPage;
+                }>
+              ).map(({ key: groupKey, titleKey, data }) => {
+                if (data.total === 0) return null;
+                return (
+                  <div key={groupKey} data-testid={`me-group-${groupKey}`} className="stack-2">
+                    <GroupHeading titleKey={titleKey} total={data.total} />
+                    <div className="surface overflow-hidden">
+                      <div
+                        data-testid={`me-group-header-${groupKey}`}
+                        className={`${BET_GRID_CLS} border-b border-[var(--line)] bg-[var(--seg-bg)] px-5 py-3 text-[11px] text-zinc-500`}
+                      >
+                        <div className="col-span-2 lg:col-span-1">
+                          <StableText k="me.market" />
+                        </div>
+                        <div>
+                          <StableText k="me.yes" />
+                        </div>
+                        <div>
+                          <StableText k="me.no" />
+                        </div>
+                        <div>
+                          <StableText k="markets.colStatus" />
+                        </div>
+                        <div className="hidden text-right lg:block">
+                          <StableText k="common.action" align="end" />
+                        </div>
+                      </div>
 
-                <div className="divide-y divide-[var(--hair)]">
-                  {rows.map(({ market, position }) => {
-                    const kind = marketKind(market, now);
-                    const isLegacyV1 = !(market.startTs && market.startTs > 0);
-                    const claimable = isLegacyV1 ? 0n : claimableOf(market, position);
-                    const isBackfilledVoid = isVoidedStatus(market.status) && market.finishTs <= 0;
-                    const hasLp =
-                      !isLegacyV1 &&
-                      !isBackfilledVoid &&
-                      (position.lpShares > 0n || position.pendingYes > 0n || position.pendingNo > 0n);
-                    const action: {
-                      key: "markets.open" | "markets.actionSettle" | "markets.actionVoid" | "me.actionClaim" | "markets.view";
-                      cls: string;
-                    } =
-                      kind === "live"
-                        ? { key: "markets.open", cls: "text-zinc-200" }
-                        : !isLegacyV1 && kind === "awaiting"
-                          ? { key: "markets.actionSettle", cls: "text-zinc-200" }
-                          : !isLegacyV1 && kind === "voidable"
-                            ? { key: "markets.actionVoid", cls: "void-text" }
-                            : (kind === "resolved" || kind === "staleVoid" || kind === "windowVoid") &&
-                                (claimable > 0n || hasLp)
+                      <div className="divide-y divide-[var(--hair)]">
+                        {data.rows.map(({ market, position }) => {
+                          const kind = marketKind(market, now);
+                          const isLegacyV1 = !(market.startTs && market.startTs > 0);
+                          const claimable = isLegacyV1 ? 0n : claimableOf(market, position);
+                          const isBackfilledVoid = isVoidedStatus(market.status) && market.finishTs <= 0;
+                          const action: {
+                            key:
+                              | "markets.open"
+                              | "markets.actionSettle"
+                              | "markets.actionVoid"
+                              | "me.actionClaim"
+                              | "markets.view";
+                            cls: string;
+                          } =
+                            groupKey === "claimable"
+                              ? { key: "me.actionClaim", cls: "text-white font-semibold" }
+                              : groupKey === "open"
+                                ? kind === "live"
+                                  ? { key: "markets.open", cls: "text-zinc-200" }
+                                  : !isLegacyV1 && kind === "awaiting"
+                                    ? { key: "markets.actionSettle", cls: "text-zinc-200" }
+                                    : !isLegacyV1 && kind === "voidable"
+                                      ? { key: "markets.actionVoid", cls: "void-text" }
+                                      : { key: "markets.view", cls: "text-zinc-400" }
+                                : { key: "markets.view", cls: "text-zinc-400" };
+                          const claimAnchor = groupKey === "claimable" ? "#settle-claim" : "";
+                          const rowHref = "/markets/" + market.address.toBase58() + claimAnchor;
+
+                          const yesLost =
+                            market.status === "resolved" && market.winner === "no" && position.yes > 0n;
+                          const noLost =
+                            market.status === "resolved" && market.winner === "yes" && position.no > 0n;
+                          const rowEst = rowEstimateUsdt(market, position, now);
+
+                          const preset = feedByState(market.ocr2State);
+                          const quote = preset ? quotes[preset.key] : undefined;
+                          const quoteValid = Boolean(
+                            market.status === "open" &&
+                              quotesReady &&
+                              quote?.available &&
+                              quote?.price != null &&
+                              !isQuoteStale(quote, nowMs)
+                          );
+                          const thresholdNum = Number(market.threshold) * 10 ** -market.priceDecimals;
+                          const aheadSide: "YES" | "NO" | null =
+                            quoteValid && Number.isFinite(thresholdNum) && thresholdNum > 0
+                              ? (market.settleAbove
+                                  ? (quote!.price as number) >= thresholdNum
+                                  : (quote!.price as number) < thresholdNum)
+                                ? "YES"
+                                : "NO"
+                              : null;
+
+                          return (
+                            <Link
+                              key={`${groupKey}-${market.address.toBase58()}`}
+                              href={rowHref}
+                              onMouseMove={onSpot}
+                              className={`${BET_GRID_CLS} px-5 py-4 transition-colors hover:bg-white/[0.02]`}
+                            >
+                              <div className="col-span-2 min-w-0 lg:col-span-1">
+                                <div className="truncate text-sm font-medium text-white">
+                                  {questionTitle(market)}
+                                </div>
+                                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-500">
+                                  <span>
+                                    {kindLabel(kind, market)} ·{" "}
+                                    {kind === "live" ? (
+                                      <TickingCountdown expiry={market.expiry} />
+                                    ) : (
+                                      timeCopy(market, now)
+                                    )}
+                                  </span>
+                                  {aheadSide ? (
+                                    <span
+                                      className={
+                                        aheadSide === "YES"
+                                          ? "font-medium text-[var(--yes)]"
+                                          : "font-medium text-[var(--no)]"
+                                      }
+                                    >
+                                      · <StableText k="me.rowAhead" vars={{ side: aheadSide }} />
+                                    </span>
+                                  ) : null}
+                                </div>
+                                {isLegacyV1 && isFinalizedStatus(market.status) && !isBackfilledVoid ? (
+                                  <p
+                                    data-testid="me-legacy-note"
+                                    className="mt-1 text-[11px] leading-4 text-[var(--warn)]"
+                                  >
+                                    <StableText k="market.legacyNote" block />
+                                  </p>
+                                ) : null}
+                              </div>
+
+                              <div className="min-w-0">
+                                <div className="text-[11px] text-zinc-500 lg:hidden">
+                                  <StableText k="me.yes" />
+                                </div>
+                                <div
+                                  className={`num text-[15px] font-medium ${
+                                    yesLost ? "text-zinc-500 line-through" : "text-white"
+                                  }`}
+                                >
+                                  {formatFixed(position.yes, market.decimals, 2)}
+                                </div>
+                                {yesLost ? (
+                                  <div className="mt-0.5 text-[11px] text-zinc-500">
+                                    <StableText k="me.lostZero" />
+                                  </div>
+                                ) : market.status === "open" && position.yes > 0n ? (
+                                  <div className="num mt-0.5 text-[11px] text-zinc-400">
+                                    <StableText
+                                      k="me.rowWinPayout"
+                                      vars={{ amount: money(position.yes, market.decimals) }}
+                                    />
+                                  </div>
+                                ) : null}
+                              </div>
+
+                              <div className="min-w-0">
+                                <div className="text-[11px] text-zinc-500 lg:hidden">
+                                  <StableText k="me.no" />
+                                </div>
+                                <div
+                                  className={`num text-[15px] font-medium ${
+                                    noLost ? "text-zinc-500 line-through" : "text-white"
+                                  }`}
+                                >
+                                  {formatFixed(position.no, market.decimals, 2)}
+                                </div>
+                                {noLost ? (
+                                  <div className="mt-0.5 text-[11px] text-zinc-500">
+                                    <StableText k="me.lostZero" />
+                                  </div>
+                                ) : market.status === "open" && position.no > 0n ? (
+                                  <div className="num mt-0.5 text-[11px] text-zinc-400">
+                                    <StableText
+                                      k="me.rowWinPayout"
+                                      vars={{ amount: money(position.no, market.decimals) }}
+                                    />
+                                  </div>
+                                ) : null}
+                              </div>
+
+                              <div className="min-w-0">
+                                <div className="text-[11px] text-zinc-500 lg:hidden">
+                                  <StableText k="markets.colStatus" />
+                                </div>
+                                {groupKey === "claimable" && claimable > 0n ? (
+                                  <div
+                                    className={`num text-xs font-medium ${
+                                      market.status === "resolved" ? "text-[var(--yes)]" : "text-zinc-200"
+                                    }`}
+                                  >
+                                    <StableText
+                                      k="me.rowRedeemable"
+                                      vars={{ amount: money(claimable, market.decimals) }}
+                                    />
+                                  </div>
+                                ) : market.status === "resolved" ? (
+                                  isLegacyV1 ? (
+                                    (yesLost && position.no === 0n) || (noLost && position.yes === 0n) ? (
+                                      <div className="text-xs text-zinc-500">
+                                        <StableText k="me.lostZero" />
+                                      </div>
+                                    ) : (
+                                      <div className="num text-xs text-zinc-500">—</div>
+                                    )
+                                  ) : position.yes > 0n || position.no > 0n ? (
+                                    <div className="text-xs text-zinc-500">
+                                      <StableText k="me.lostZero" />
+                                    </div>
+                                  ) : (
+                                    <div className="num text-xs text-zinc-500">—</div>
+                                  )
+                                ) : isVoidedStatus(market.status) ? (
+                                  <div className="num text-xs text-zinc-500">—</div>
+                                ) : position.yes > 0n || position.no > 0n ? (
+                                  <div className="num text-xs text-zinc-300">
+                                    <StableText
+                                      k="me.rowEstValue"
+                                      vars={{ amount: `~${rowEst.toFixed(2)} ${COLLATERAL_SYMBOL}` }}
+                                    />
+                                  </div>
+                                ) : (
+                                  <div className="num text-xs text-zinc-500">—</div>
+                                )}
+                              </div>
+
+                              <div className="col-span-2 flex justify-end lg:col-span-1">
+                                <span className={`shrink-0 text-sm font-medium ${action.cls}`}>
+                                  <StableText k={action.key} align="end" /> →
+                                </span>
+                              </div>
+                            </Link>
+                          );
+                        })}
+                      </div>
+
+                      <GroupPagination
+                        groupKey={groupKey}
+                        page={data.page}
+                        totalPages={data.totalPages}
+                        onPageChange={(next) => setGroupPage(groupKey, next)}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+
+              {groups.lpPending.total > 0 ? (
+                <div data-testid="me-group-lpPending" className="stack-2">
+                  <GroupHeading titleKey="me.groupLpPending" total={groups.lpPending.total} />
+                  <div className="surface overflow-hidden">
+                    <div
+                      data-testid="me-group-header-lpPending"
+                      className={`${LP_GRID_CLS} border-b border-[var(--line)] bg-[var(--seg-bg)] px-5 py-3 text-[11px] text-zinc-500`}
+                    >
+                      <div className="col-span-2 lg:col-span-1">
+                        <StableText k="me.market" />
+                      </div>
+                      <div>
+                        <StableText k="me.shares" />
+                      </div>
+                      <div>
+                        <StableText k="me.sumMakerPending" />
+                      </div>
+                      <div className="hidden text-right lg:block">
+                        <StableText k="common.action" align="end" />
+                      </div>
+                    </div>
+
+                    <div className="divide-y divide-[var(--hair)]">
+                      {groups.lpPending.rows.map(({ market, position }) => {
+                        const kind = marketKind(market, now);
+                        const isLegacyV1 = !(market.startTs && market.startTs > 0);
+                        const isBackfilledVoid = isVoidedStatus(market.status) && market.finishTs <= 0;
+                        const canWithdrawFinalized =
+                          isFinalizedStatus(market.status) && !isLegacyV1 && !isBackfilledVoid;
+                        const lpPct = formatPoolSharePct(position.lpShares, market.totalLpShares);
+                        const action: {
+                          key: "markets.open" | "me.actionClaim" | "markets.view";
+                          cls: string;
+                        } =
+                          kind === "live"
+                            ? { key: "markets.open", cls: "text-zinc-200" }
+                            : canWithdrawFinalized
                               ? { key: "me.actionClaim", cls: "text-white font-semibold" }
                               : { key: "markets.view", cls: "text-zinc-400" };
-                    const claimAnchor =
-                      action.key !== "me.actionClaim"
-                        ? ""
-                        : claimable > 0n
-                          ? "#settle-claim"
-                          : hasLp
-                            ? "#lp-withdraw"
-                            : "";
-                    const rowHref = "/markets/" + market.address.toBase58() + claimAnchor;
+                        const rowHref =
+                          "/markets/" +
+                          market.address.toBase58() +
+                          (canWithdrawFinalized ? "#lp-withdraw" : "");
 
-                    const yesLost =
-                      market.status === "resolved" && market.winner === "no" && position.yes > 0n;
-                    const noLost =
-                      market.status === "resolved" && market.winner === "yes" && position.no > 0n;
-                    const lpPct = formatPoolSharePct(position.lpShares, market.totalLpShares);
-                    const rowEst = rowEstimateUsdt(market, position, now);
+                        return (
+                          <Link
+                            key={`lpPending-${market.address.toBase58()}`}
+                            href={rowHref}
+                            onMouseMove={onSpot}
+                            className={`${LP_GRID_CLS} px-5 py-4 transition-colors hover:bg-white/[0.02]`}
+                          >
+                            <div className="col-span-2 min-w-0 lg:col-span-1">
+                              <div className="truncate text-sm font-medium text-white">
+                                {questionTitle(market)}
+                              </div>
+                              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-500">
+                                <span>
+                                  {kindLabel(kind, market)} ·{" "}
+                                  {kind === "live" ? (
+                                    <TickingCountdown expiry={market.expiry} />
+                                  ) : (
+                                    timeCopy(market, now)
+                                  )}
+                                </span>
+                              </div>
+                              {isLegacyV1 && isFinalizedStatus(market.status) && !isBackfilledVoid ? (
+                                <p
+                                  data-testid="me-legacy-note"
+                                  className="mt-1 text-[11px] leading-4 text-[var(--warn)]"
+                                >
+                                  <StableText k="market.legacyNote" block />
+                                </p>
+                              ) : null}
+                            </div>
 
-                    const preset = feedByState(market.ocr2State);
-                    const quote = preset ? quotes[preset.key] : undefined;
-                    const quoteValid = Boolean(
-                      market.status === "open" &&
-                        quotesReady &&
-                        quote?.available &&
-                        quote?.price != null &&
-                        !isQuoteStale(quote, nowMs)
-                    );
-                    const thresholdNum = Number(market.threshold) * 10 ** -market.priceDecimals;
-                    const aheadSide: "YES" | "NO" | null =
-                      quoteValid && Number.isFinite(thresholdNum) && thresholdNum > 0
-                        ? (market.settleAbove
-                            ? (quote!.price as number) >= thresholdNum
-                            : (quote!.price as number) < thresholdNum)
-                          ? "YES"
-                          : "NO"
-                        : null;
+                            <div className="min-w-0">
+                              <div className="text-[11px] text-zinc-500 lg:hidden">
+                                <StableText k="me.shares" />
+                              </div>
+                              <div className="num text-[15px] font-medium text-white">
+                                {formatFixed(position.lpShares, market.decimals, 2)}
+                              </div>
+                              {lpPct ? (
+                                <div className="num mt-0.5 text-[11px] text-zinc-400">
+                                  <StableText k="me.rowPoolShare" vars={{ pct: lpPct }} />
+                                </div>
+                              ) : null}
+                              {isSandbox ? (
+                                <div className="mt-0.5 text-[11px] text-zinc-500">
+                                  <StableText k="me.lpRequiresReal" />
+                                </div>
+                              ) : null}
+                            </div>
 
-                    return (
-                      <Link
-                        key={market.address.toBase58()}
-                        href={rowHref}
-                        onMouseMove={onSpot}
-                        className={`${POS_GRID_CLS} px-5 py-4 transition-colors hover:bg-white/[0.02]`}
-                      >
-                        <div className="col-span-2 min-w-0 lg:col-span-1">
-                          <div className="truncate text-sm font-medium text-white">{questionTitle(market)}</div>
-                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-500">
-                            <span>
-                              {kindLabel(kind, market)} ·{" "}
-                              {kind === "live" ? (
-                                <TickingCountdown expiry={market.expiry} />
-                              ) : (
-                                timeCopy(market, now)
-                              )}
-                            </span>
-                            {aheadSide ? (
-                              <span
-                                className={
-                                  aheadSide === "YES"
-                                    ? "font-medium text-[var(--yes)]"
-                                    : "font-medium text-[var(--no)]"
-                                }
-                              >
-                                · <StableText k="me.rowAhead" vars={{ side: aheadSide }} />
+                            <div className="min-w-0">
+                              <div className="text-[11px] text-zinc-500 lg:hidden">
+                                <StableText k="me.lpPending" />
+                              </div>
+                              <div className="num num-accent text-[15px] font-medium">
+                                {formatFixed(
+                                  pendingValueOf(
+                                    {
+                                      status: market.status,
+                                      winner: market.winner,
+                                      yesPrice: livePricesOf(market, now).yesPrice,
+                                    },
+                                    position
+                                  ),
+                                  market.decimals,
+                                  4
+                                )}
+                              </div>
+                              {position.pendingYes > 0n || position.pendingNo > 0n ? (
+                                <div className="mt-0.5 text-[11px] leading-4 text-zinc-500">
+                                  {position.pendingYes > 0n ? (
+                                    <div>
+                                      {t("lp.pendingYes")}{" "}
+                                      {formatFixed(position.pendingYes, market.decimals, 4)}
+                                    </div>
+                                  ) : null}
+                                  {position.pendingNo > 0n ? (
+                                    <div>
+                                      {t("lp.pendingNo")}{" "}
+                                      {formatFixed(position.pendingNo, market.decimals, 4)}
+                                    </div>
+                                  ) : null}
+                                </div>
+                              ) : null}
+                            </div>
+
+                            <div className="col-span-2 flex justify-end lg:col-span-1">
+                              <span className={`shrink-0 text-sm font-medium ${action.cls}`}>
+                                <StableText k={action.key} align="end" /> →
                               </span>
-                            ) : null}
-                          </div>
-                          {isLegacyV1 && isFinalizedStatus(market.status) && !isBackfilledVoid ? (
-                            <p
-                              data-testid="me-legacy-note"
-                              className="mt-1 text-[11px] leading-4 text-[var(--warn)]"
-                            >
-                              <StableText k="market.legacyNote" block />
-                            </p>
-                          ) : null}
-                        </div>
+                            </div>
+                          </Link>
+                        );
+                      })}
+                    </div>
 
-                        <div className="min-w-0">
-                          <div className="text-[11px] text-zinc-500 lg:hidden">
-                            <StableText k="me.yes" />
-                          </div>
-                          <div
-                            className={`num text-[15px] font-medium ${
-                              yesLost ? "text-zinc-500 line-through" : "text-white"
-                            }`}
-                          >
-                            {formatFixed(position.yes, market.decimals, 2)}
-                          </div>
-                          {yesLost ? (
-                            <div className="mt-0.5 text-[11px] text-zinc-500">
-                              <StableText k="me.lostZero" />
-                            </div>
-                          ) : market.status === "open" && position.yes > 0n ? (
-                            <div className="num mt-0.5 text-[11px] text-zinc-400">
-                              <StableText
-                                k="me.rowWinPayout"
-                                vars={{ amount: money(position.yes, market.decimals) }}
-                              />
-                            </div>
-                          ) : null}
-                        </div>
-
-                        <div className="min-w-0">
-                          <div className="text-[11px] text-zinc-500 lg:hidden">
-                            <StableText k="me.no" />
-                          </div>
-                          <div
-                            className={`num text-[15px] font-medium ${
-                              noLost ? "text-zinc-500 line-through" : "text-white"
-                            }`}
-                          >
-                            {formatFixed(position.no, market.decimals, 2)}
-                          </div>
-                          {noLost ? (
-                            <div className="mt-0.5 text-[11px] text-zinc-500">
-                              <StableText k="me.lostZero" />
-                            </div>
-                          ) : market.status === "open" && position.no > 0n ? (
-                            <div className="num mt-0.5 text-[11px] text-zinc-400">
-                              <StableText
-                                k="me.rowWinPayout"
-                                vars={{ amount: money(position.no, market.decimals) }}
-                              />
-                            </div>
-                          ) : null}
-                        </div>
-
-                        <div className="min-w-0">
-                          <div className="text-[11px] text-zinc-500 lg:hidden">
-                            <StableText k="me.shares" />
-                          </div>
-                          <div className="num text-[15px] font-medium text-white">
-                            {formatFixed(position.lpShares, market.decimals, 2)}
-                          </div>
-                          {lpPct ? (
-                            <div className="num mt-0.5 text-[11px] text-zinc-400">
-                              <StableText k="me.rowPoolShare" vars={{ pct: lpPct }} />
-                            </div>
-                          ) : null}
-                          {isSandbox ? (
-                            <div className="mt-0.5 text-[11px] text-zinc-500">
-                              <StableText k="me.lpRequiresReal" />
-                            </div>
-                          ) : null}
-                        </div>
-
-                        <div className="min-w-0">
-                          <div className="text-[11px] text-zinc-500 lg:hidden">
-                            <StableText k="me.lpPending" />
-                          </div>
-                          <div className="num num-accent text-[15px] font-medium">
-                            {formatFixed(
-                              pendingValueOf(
-                                {
-                                  status: market.status,
-                                  winner: market.winner,
-                                  yesPrice: livePricesOf(market, now).yesPrice,
-                                },
-                                position
-                              ),
-                              market.decimals,
-                              4
-                            )}
-                          </div>
-                          {position.pendingYes > 0n || position.pendingNo > 0n ? (
-                            <div className="mt-0.5 text-[11px] leading-4 text-zinc-500">
-                              {position.pendingYes > 0n ? (
-                                <div>
-                                  {t("lp.pendingYes")} {formatFixed(position.pendingYes, market.decimals, 4)}
-                                </div>
-                              ) : null}
-                              {position.pendingNo > 0n ? (
-                                <div>
-                                  {t("lp.pendingNo")} {formatFixed(position.pendingNo, market.decimals, 4)}
-                                </div>
-                              ) : null}
-                            </div>
-                          ) : null}
-                        </div>
-
-                        <div className="min-w-0">
-                          <div className="text-[11px] text-zinc-500 lg:hidden">
-                            <StableText k="markets.colStatus" />
-                          </div>
-                          {market.status === "resolved" ? (
-                            claimable > 0n ? (
-                              <div className="num text-xs font-medium text-[var(--yes)]">
-                                <StableText
-                                  k="me.rowRedeemable"
-                                  vars={{ amount: money(claimable, market.decimals) }}
-                                />
-                              </div>
-                            ) : isLegacyV1 ? (
-                              (yesLost && position.no === 0n) || (noLost && position.yes === 0n) ? (
-                                <div className="text-xs text-zinc-500">
-                                  <StableText k="me.lostZero" />
-                                </div>
-                              ) : (
-                                <div className="num text-xs text-zinc-500">—</div>
-                              )
-                            ) : position.yes > 0n || position.no > 0n ? (
-                              <div className="text-xs text-zinc-500">
-                                <StableText k="me.lostZero" />
-                              </div>
-                            ) : (
-                              <div className="num text-xs text-zinc-500">—</div>
-                            )
-                          ) : isVoidedStatus(market.status) ? (
-                            claimable > 0n ? (
-                              <div className="num text-xs font-medium text-zinc-200">
-                                <StableText
-                                  k="me.rowRedeemable"
-                                  vars={{ amount: money(claimable, market.decimals) }}
-                                />
-                              </div>
-                            ) : (
-                              <div className="num text-xs text-zinc-500">—</div>
-                            )
-                          ) : position.yes > 0n || position.no > 0n ? (
-                            <div className="num text-xs text-zinc-300">
-                              <StableText
-                                k="me.rowEstValue"
-                                vars={{ amount: `~${rowEst.toFixed(2)} ${COLLATERAL_SYMBOL}` }}
-                              />
-                            </div>
-                          ) : (
-                            <div className="num text-xs text-zinc-500">—</div>
-                          )}
-                        </div>
-
-                        <div className="col-span-2 flex justify-end lg:col-span-1">
-                          <span className={`shrink-0 text-sm font-medium ${action.cls}`}>
-                            <StableText k={action.key} align="end" /> →
-                          </span>
-                        </div>
-                      </Link>
-                    );
-                  })}
+                    <GroupPagination
+                      groupKey="lpPending"
+                      page={groups.lpPending.page}
+                      totalPages={groups.lpPending.totalPages}
+                      onPageChange={(next) => setGroupPage("lpPending", next)}
+                    />
+                  </div>
                 </div>
-              </div>
-
-              {positionsQuery.hasMore ? (
-                <Button
-                  type="button"
-                  tone="secondary"
-                  busy={positionsQuery.loadingMore}
-                  onClick={() => void positionsQuery.loadMore()}
-                >
-                  <StableText k="markets.loadMore" />
-                </Button>
               ) : null}
             </>
           ) : (
@@ -879,62 +1044,95 @@ export default function MePage() {
         </section>
       </Reveal>
 
-      <Reveal>
-        <section className="stack-3">
-          <h2 className="section-title">
-            <StableText k="me.redemptions" />
-          </h2>
-          {redemptionsQuery.isError ? (
-            <StateBlock
-              kind="error"
-              title={<StableText k="me.redeemError" />}
-              body={<StableText k="me.redeemErrorHint" block />}
-              action={
-                <Button type="button" tone="secondary" onClick={() => void redemptionsQuery.refetch()}>
-                  <StableText k="common.retry" align="center" />
-                </Button>
-              }
+      {redemptionsQuery.isError || redemptions.length > 0 ? (
+        <Reveal>
+          <section data-testid="me-group-lpHistory" className="stack-3">
+            <GroupHeading
+              titleKey="me.groupLpHistory"
+              total={redemptions.length > 0 ? redemptions.length : undefined}
             />
-          ) : redemptions.length ? (
-            <div className="cards-2">
-              {redemptions.map((row) => {
-                const href = explorerTx(row.signature, settings.cluster);
-                const address = row.market.toBase58();
-                const market = rows.find((r) => r.market.address.equals(row.market))?.market;
-                const symbol = row.mint.toBase58() === settings.collateralMint ? COLLATERAL_SYMBOL : shorten(row.mint.toBase58());
+            {redemptionsQuery.isError ? (
+              <StateBlock
+                kind="error"
+                title={<StableText k="me.redeemError" />}
+                body={<StableText k="me.redeemErrorHint" block />}
+                action={
+                  <Button type="button" tone="secondary" onClick={() => void redemptionsQuery.refetch()}>
+                    <StableText k="common.retry" align="center" />
+                  </Button>
+                }
+              />
+            ) : (
+              (() => {
+                const totalPages = Math.ceil(redemptions.length / GROUP_PAGE_SIZE);
+                const safePage = Math.min(Math.max(1, historyPage), totalPages);
+                const pageItems = redemptions.slice(
+                  (safePage - 1) * GROUP_PAGE_SIZE,
+                  safePage * GROUP_PAGE_SIZE
+                );
                 return (
-                  <div key={row.id} onMouseMove={onSpot} className="surface p-4 stack-2">
-                    <div className="text-xs text-zinc-400"><StableText k="me.redeemTx" /></div>
-                    <Link className="link-accent" href={`/markets/${address}`}>
-                      {market?.title ? questionTitle(market) : row.title || shorten(address)}
-                    </Link>
-                    <div className="num flex gap-2 text-sm text-zinc-200">
-                      {row.side && <strong>{row.side}</strong>}
-                      {row.payout && (
-                        <span title={`${toUi(row.payout.atoms, row.payout.decimals, row.payout.decimals)} ${symbol}`}>
-                          {formatFixed(row.payout.atoms, row.payout.decimals, 2)} {symbol}
-                        </span>
-                      )}
+                  <div className="stack-3">
+                    <div className="cards-2">
+                      {pageItems.map((row) => {
+                        const href = explorerTx(row.signature, settings.cluster);
+                        const address = row.market.toBase58();
+                        const market = rows.find((r) => r.market.address.equals(row.market))?.market;
+                        const symbol =
+                          row.mint.toBase58() === settings.collateralMint
+                            ? COLLATERAL_SYMBOL
+                            : shorten(row.mint.toBase58());
+                        return (
+                          <div key={row.id} onMouseMove={onSpot} className="surface p-4 stack-2">
+                            <div className="text-xs text-zinc-400">
+                              <StableText k="me.redeemTx" />
+                            </div>
+                            <Link className="link-accent" href={`/markets/${address}`}>
+                              {market?.title ? questionTitle(market) : row.title || shorten(address)}
+                            </Link>
+                            <div className="num flex gap-2 text-sm text-zinc-200">
+                              {row.side && <strong>{row.side}</strong>}
+                              {row.payout && (
+                                <span
+                                  title={`${toUi(row.payout.atoms, row.payout.decimals, row.payout.decimals)} ${symbol}`}
+                                >
+                                  {formatFixed(row.payout.atoms, row.payout.decimals, 2)} {symbol}
+                                </span>
+                              )}
+                            </div>
+                            <div className="num text-right text-xs text-zinc-500">
+                              {row.when ? formatUnix(row.when) : "\u2014"}
+                            </div>
+                            {href ? (
+                              <a
+                                href={href}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="link-accent text-xs"
+                              >
+                                <StableText k="tx.view" />
+                              </a>
+                            ) : null}
+                          </div>
+                        );
+                      })}
                     </div>
-                    <div className="num text-right text-xs text-zinc-500">
-                      {row.when ? formatUnix(row.when) : "\u2014"}
-                    </div>
-                    {href ? (
-                      <a href={href} target="_blank" rel="noreferrer" className="link-accent text-xs">
-                        <StableText k="tx.view" />
-                      </a>
+                    {totalPages > 1 ? (
+                      <div className="surface overflow-hidden">
+                        <GroupPagination
+                          groupKey="lpHistory"
+                          page={safePage}
+                          totalPages={totalPages}
+                          onPageChange={setHistoryPage}
+                        />
+                      </div>
                     ) : null}
                   </div>
                 );
-              })}
-            </div>
-          ) : (
-            <p className="text-sm text-zinc-500">
-              <StableText k="me.emptyRedeem" block />
-            </p>
-          )}
-        </section>
-      </Reveal>
+              })()
+            )}
+          </section>
+        </Reveal>
+      ) : null}
     </div>
   );
 }

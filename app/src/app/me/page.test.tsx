@@ -1,13 +1,20 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { ReactNode } from "react";
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, within, cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PublicKey } from "@solana/web3.js";
 import { FEEDS } from "@/lib/feeds";
 import { toUi } from "@/lib/format";
-import type { WalletPositionsSummaryDto } from "@/lib/market-dto";
-import { claimableOf, isFinalizedStatus, pendingValueOf, type MarketView, type UserPosition } from "@/lib/markets";
+import type { PositionGroupKey, WalletPositionsSummaryDto } from "@/lib/market-dto";
+import {
+  claimableOf,
+  isFinalizedStatus,
+  isVoidedStatus,
+  pendingValueOf,
+  type MarketView,
+  type UserPosition,
+} from "@/lib/markets";
 import { resetBalanceVisibilityForTests } from "@/hooks/use-balance-visibility";
 import { LocaleProvider } from "@/i18n/provider";
 
@@ -43,6 +50,15 @@ function buildSummary(rows: PositionRow[]): WalletPositionsSummaryDto {
   const finalized = rows.filter(
     ({ market }) => isFinalizedStatus(market.status) && market.startTs != null && market.startTs > 0
   );
+  const sumOpenEst = rows.reduce((a, { market, position }) => {
+    if (market.status !== "open") return a;
+    const scale = 10 ** market.decimals;
+    return (
+      a +
+      (Number(position.yes) / scale) * market.yesPrice +
+      (Number(position.no) / scale) * market.noPrice
+    );
+  }, 0);
   return {
     totalMarkets: rows.length,
     sumYes: rows.reduce(
@@ -65,6 +81,7 @@ function buildSummary(rows: PositionRow[]): WalletPositionsSummaryDto {
       (a, r) => a + Number(toUi(pendingValueOf(r.market, r.position), r.market.decimals, 4)),
       0
     ),
+    sumOpenEst: Number(sumOpenEst.toFixed(4)),
     claimCount: finalized.filter(({ market, position }) => claimableOf(market, position) > 0n).length,
     claimTotal: finalized.reduce(
       (a, { market, position }) => a + Number(toUi(claimableOf(market, position), market.decimals, 2)),
@@ -76,22 +93,105 @@ function buildSummary(rows: PositionRow[]): WalletPositionsSummaryDto {
   };
 }
 
+function buildGroupedMock(
+  rows: PositionRow[],
+  pageSize = 10,
+  pages: Partial<Record<PositionGroupKey, number>> = {}
+) {
+  const buckets: Record<PositionGroupKey, PositionRow[]> = {
+    open: [],
+    claimable: [],
+    settled: [],
+    lpPending: [],
+  };
+  for (const row of rows) {
+    const { market, position } = row;
+    const isLegacyV1 = market.startTs == null || market.startTs <= 0;
+    const isBackfilledVoid = isVoidedStatus(market.status) && market.finishTs <= 0;
+    const finalized = isFinalizedStatus(market.status);
+    const hasBet = position.yes > 0n || position.no > 0n;
+    const hasLp = position.lpShares > 0n || position.pendingYes > 0n || position.pendingNo > 0n;
+    const claimable =
+      isLegacyV1 || isBackfilledVoid || !finalized ? 0n : claimableOf(market, position);
+    const canClaim = !isLegacyV1 && !isBackfilledVoid && finalized && claimable > 0n;
+
+    if (!finalized) {
+      if (hasBet) buckets.open.push(row);
+    } else if (canClaim) {
+      buckets.claimable.push(row);
+    } else if (hasBet || !hasLp) {
+      buckets.settled.push(row);
+    }
+    if (hasLp) buckets.lpPending.push(row);
+  }
+
+  const paginate = (items: PositionRow[], reqPage = 1) => {
+    const total = items.length;
+    const totalPages = total > 0 ? Math.ceil(total / pageSize) : 0;
+    const page = totalPages > 0 ? Math.min(Math.max(1, reqPage), totalPages) : 1;
+    const offset = (page - 1) * pageSize;
+    const sliced = items.slice(offset, offset + pageSize);
+    return {
+      rows: sliced,
+      total,
+      page,
+      pageSize,
+      totalPages,
+      hasMore: offset + sliced.length < total,
+    };
+  };
+
+  const groups = {
+    open: paginate(buckets.open, pages.open ?? 1),
+    claimable: paginate(buckets.claimable, pages.claimable ?? 1),
+    settled: paginate(buckets.settled, pages.settled ?? 1),
+    lpPending: paginate(buckets.lpPending, pages.lpPending ?? 1),
+  };
+
+  const seen = new Set<string>();
+  const allRows: PositionRow[] = [];
+  for (const list of [
+    groups.open.rows,
+    groups.claimable.rows,
+    groups.settled.rows,
+    groups.lpPending.rows,
+  ]) {
+    for (const r of list) {
+      const addr = r.market.address.toBase58();
+      if (!seen.has(addr)) {
+        seen.add(addr);
+        allRows.push(r);
+      }
+    }
+  }
+
+  return { groups, allRows };
+}
+
 vi.mock("@/hooks/use-markets", () => ({
-  useWalletPositionsPage: () => ({
-    rows: positionState.rows,
-    summary: buildSummary(positionState.rows),
-    total: positionState.rows.length,
-    hasMore: false,
-    syncedAt: NOW,
-    loading: false,
-    loadingMore: false,
-    refreshing: false,
-    updatedAt: NOW * 1000,
-    isStaleError: false,
-    error: null,
-    loadMore: vi.fn(),
-    reload: vi.fn(),
-  }),
+  useWalletPositionsGrouped: (opts?: {
+    pageSize?: number;
+    pages?: Partial<Record<PositionGroupKey, number>>;
+  }) => {
+    const { groups, allRows } = buildGroupedMock(
+      positionState.rows,
+      opts?.pageSize ?? 10,
+      opts?.pages ?? {}
+    );
+    return {
+      groups,
+      allRows,
+      summary: buildSummary(positionState.rows),
+      total: positionState.rows.length,
+      syncedAt: NOW,
+      loading: false,
+      refreshing: false,
+      updatedAt: NOW * 1000,
+      isStaleError: false,
+      error: null,
+      reload: vi.fn(),
+    };
+  },
   useMarketPhaseTime: () => NOW,
 }));
 
@@ -332,11 +432,18 @@ describe("MePage Claim 跳转分流", () => {
 
     renderMePage();
 
-    const winnerLink = (await screen.findByText("Winner Claim Market")).closest("a");
-    const voidLink = screen.getByText("Void Refund Market").closest("a");
-    const lpLink = screen.getByText("LP Withdraw Market").closest("a");
-    const liveLink = screen.getByText("Live Trading Market").closest("a");
-    const loserLink = screen.getByText("Loser View Market").closest("a");
+    const claimableGroup = await screen.findByTestId("me-group-claimable");
+    const openGroup = screen.getByTestId("me-group-open");
+    const settledGroup = screen.getByTestId("me-group-settled");
+    const lpGroup = screen.getByTestId("me-group-lpPending");
+
+    const winnerLink = within(claimableGroup).getByText("Winner Claim Market").closest("a");
+    const voidLink = within(claimableGroup).getByText("Void Refund Market").closest("a");
+    const lpLink = within(lpGroup).getByText("LP Withdraw Market").closest("a");
+    const lpBetLink = within(settledGroup).getByText("LP Withdraw Market").closest("a");
+    const liveLink = within(openGroup).getByText("Live Trading Market").closest("a");
+    const liveLpLink = within(lpGroup).getByText("Live Trading Market").closest("a");
+    const loserLink = within(settledGroup).getByText("Loser View Market").closest("a");
 
     await waitFor(() => expect(winnerLink).not.toBeNull());
     expect(winnerLink).toHaveAttribute(
@@ -351,7 +458,15 @@ describe("MePage Claim 跳转分流", () => {
       "href",
       `/markets/${lpOnlyMarket.address.toBase58()}#lp-withdraw`
     );
+    expect(lpBetLink).toHaveAttribute(
+      "href",
+      `/markets/${lpOnlyMarket.address.toBase58()}`
+    );
     expect(liveLink).toHaveAttribute(
+      "href",
+      `/markets/${liveMarket.address.toBase58()}`
+    );
+    expect(liveLpLink).toHaveAttribute(
       "href",
       `/markets/${liveMarket.address.toBase58()}`
     );
@@ -359,11 +474,18 @@ describe("MePage Claim 跳转分流", () => {
       "href",
       `/markets/${loserViewMarket.address.toBase58()}`
     );
-    expect(screen.getByText(/in 2 finalized markets —/)).toBeInTheDocument();
-    expect(screen.getByText("Maker pending")).toBeInTheDocument();
-    expect(screen.getByText("Redeemable")).toBeInTheDocument();
+    // LP group renders only LP columns (no YES / NO bet columns)
+    const lpGroupHeader = screen.getByTestId("me-group-header-lpPending");
+    expect(within(lpGroupHeader).getByText("LP shares")).toBeInTheDocument();
+    expect(within(lpGroupHeader).getByText("Maker pending")).toBeInTheDocument();
+    expect(within(lpGroup).queryByText("YES")).toBeNull();
+    expect(within(lpGroup).queryByText("NO")).toBeNull();
+
+    expect(screen.getByText(/in 2 finalized markets — about 6\.00 USDT/)).toBeInTheDocument();
+    expect(within(claimableGroup).getByText("Redeemable 4.00 USDT")).toBeInTheDocument();
+    expect(within(claimableGroup).getByText("Redeemable 2.00 USDT")).toBeInTheDocument();
+    expect(screen.getByText("Claimable (USDT)")).toBeInTheDocument();
     expect(screen.getAllByText("0.0000").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("6.00 USDT")).toBeInTheDocument();
     expect(screen.queryByText("Pending total")).toBeNull();
   });
 
@@ -441,9 +563,15 @@ describe("MePage Claim 跳转分流", () => {
     renderMePage();
 
     await screen.findByText("Lost Side Market");
-    const header = screen.getByTestId("me-positions-header");
-    const lostRow = screen.getByText("Lost Side Market").closest("a")!;
-    expect(header.className).toContain("lg:grid-cols-");
+    const settledHeader = screen.getByTestId("me-group-header-settled");
+    const openHeader = screen.getByTestId("me-group-header-open");
+    const lpHeader = screen.getByTestId("me-group-header-lpPending");
+    const lostRow = within(screen.getByTestId("me-group-settled"))
+      .getByText("Lost Side Market")
+      .closest("a")!;
+    expect(settledHeader.className).toContain("lg:grid-cols-");
+    expect(openHeader.className).toContain("lg:grid-cols-");
+    expect(lpHeader.className).toContain("lg:grid-cols-");
     expect(lostRow.className).toContain("lg:grid-cols-");
 
     // Resolved losing share is explicitly marked Lost · Value 0
@@ -560,8 +688,12 @@ describe("MePage Claim 跳转分流", () => {
     renderMePage();
     await screen.findByText("Legacy V1 ETH Market");
 
-    const v1Link = screen.getByText("Legacy V1 ETH Market").closest("a")!;
-    const v2Link = screen.getByText("V2 Settled Market").closest("a")!;
+    const settledGroup = screen.getByTestId("me-group-settled");
+    const claimableGroup = screen.getByTestId("me-group-claimable");
+
+    const v1Link = within(settledGroup).getByText("Legacy V1 ETH Market").closest("a")!;
+    expect(within(claimableGroup).queryByText("Legacy V1 ETH Market")).toBeNull();
+    const v2Link = within(claimableGroup).getByText("V2 Settled Market").closest("a")!;
 
     // v1 settled row: View link (no #settle-claim), shows legacyNote, no Redeemable, no Lost · Value 0
     expect(v1Link).toHaveAttribute("href", `/markets/${v1Settled.address.toBase58()}`);
@@ -598,5 +730,130 @@ describe("MePage Claim 跳转分流", () => {
     expect(errBanner).toHaveTextContent("Could not load wallet balance from RPC.");
     await userEvent.click(errBanner.querySelector("button")!);
     expect(walletBalanceMock.refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("空组完全隐藏（标题也不出），全空时保持无持仓空态", async () => {
+    // 1. Only Open has 1 item -> Claimable / Settled / Liquidity groups are all hidden
+    positionState.rows = [
+      {
+        market: makeMarket(20, { title: "Only Open Market" }),
+        position: makePosition({ yes: 3_000_000n }),
+      },
+    ];
+    const first = renderMePage();
+    await screen.findByText("Only Open Market");
+
+    expect(screen.getByTestId("me-group-open")).toBeInTheDocument();
+    expect(screen.queryByTestId("me-group-claimable")).toBeNull();
+    expect(screen.queryByTestId("me-group-settled")).toBeNull();
+    expect(screen.queryByTestId("me-group-lpPending")).toBeNull();
+    expect(screen.queryByTestId("me-group-lpHistory")).toBeNull();
+    expect(screen.queryByRole("heading", { name: /Claimable/ })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /Settled/ })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /Liquidity/ })).toBeNull();
+    first.unmount();
+
+    // 2. All groups empty -> renders me.emptyPositions and zero group sections
+    positionState.rows = [];
+    renderMePage();
+    expect(await screen.findByText("No inventory.")).toBeInTheDocument();
+    expect(screen.queryByTestId("me-group-open")).toBeNull();
+    expect(screen.queryByTestId("me-group-claimable")).toBeNull();
+    expect(screen.queryByTestId("me-group-settled")).toBeNull();
+    expect(screen.queryByTestId("me-group-lpPending")).toBeNull();
+    expect(screen.queryByTestId("me-group-lpHistory")).toBeNull();
+  });
+
+  it("每组独立分页（每页 10 条），翻页只影响本组", async () => {
+    const settledRows: PositionRow[] = Array.from({ length: 12 }, (_, i) => ({
+      market: makeMarket(30 + i, {
+        title: `Settled Market #${i + 1}`,
+        status: "resolved",
+        winner: "yes",
+        expiry: NOW - (i + 1) * 60,
+        endTs: NOW - (i + 1) * 60,
+        finishTs: NOW - (i + 1) * 60 + 5,
+      }),
+      position: makePosition({ no: 1_000_000n }),
+    }));
+    const openRows: PositionRow[] = Array.from({ length: 11 }, (_, i) => ({
+      market: makeMarket(60 + i, {
+        title: `Open Market #${i + 1}`,
+        status: "open",
+        expiry: NOW + (i + 1) * 60,
+        endTs: NOW + (i + 1) * 60,
+      }),
+      position: makePosition({ yes: 2_000_000n }),
+    }));
+    positionState.rows = [...openRows, ...settledRows];
+
+    renderMePage();
+
+    const settledGroup = await screen.findByTestId("me-group-settled");
+    const openGroup = screen.getByTestId("me-group-open");
+
+    // Page 1 shows 10 rows per group and Page 1 / 2 indicator
+    expect(within(settledGroup).getByText("Settled Market #1")).toBeInTheDocument();
+    expect(within(settledGroup).getByText("Settled Market #10")).toBeInTheDocument();
+    expect(within(settledGroup).queryByText("Settled Market #11")).toBeNull();
+    expect(within(settledGroup).getByText("Page 1 / 2")).toBeInTheDocument();
+
+    expect(within(openGroup).getByText("Open Market #1")).toBeInTheDocument();
+    expect(within(openGroup).queryByText("Open Market #11")).toBeNull();
+    expect(within(openGroup).getByText("Page 1 / 2")).toBeInTheDocument();
+
+    // Flip only settled to page 2 -> open stays on page 1
+    const settledPager = screen.getByTestId("me-pagination-settled");
+    await userEvent.click(within(settledPager).getByRole("button", { name: "Next" }));
+
+    expect(within(settledGroup).getByText("Page 2 / 2")).toBeInTheDocument();
+    expect(within(settledGroup).getByText("Settled Market #11")).toBeInTheDocument();
+    expect(within(settledGroup).getByText("Settled Market #12")).toBeInTheDocument();
+    expect(within(settledGroup).queryByText("Settled Market #1")).toBeNull();
+
+    // Open group unaffected
+    expect(within(openGroup).getByText("Page 1 / 2")).toBeInTheDocument();
+    expect(within(openGroup).getByText("Open Market #1")).toBeInTheDocument();
+    expect(within(openGroup).queryByText("Open Market #11")).toBeNull();
+
+    // Flip settled back to page 1
+    await userEvent.click(within(settledPager).getByRole("button", { name: "Previous" }));
+    expect(within(settledGroup).getByText("Page 1 / 2")).toBeInTheDocument();
+    expect(within(settledGroup).getByText("Settled Market #1")).toBeInTheDocument();
+  });
+
+  it("流动性 · 已提取组显示总数并支持每页 10 条分页", async () => {
+    positionState.rows = [
+      {
+        market: makeMarket(90, { title: "Live Ref Market" }),
+        position: makePosition({ yes: 1_000_000n }),
+      },
+    ];
+    fetchRedemptions.mockResolvedValue(
+      Array.from({ length: 12 }, (_, i) => ({
+        id: `sig-${i + 1}`,
+        signature: `sig-${i + 1}`,
+        market: new PublicKey(Buffer.alloc(32, 100 + i)),
+        mint: new PublicKey("CtiAxpKmXtK2bupa59GN6GPYXQiPPYUfSqnY1pgMD7QG"),
+        title: `History Market #${i + 1}`,
+        side: "YES",
+        payout: { atoms: 2_000_000n, decimals: 6 },
+        when: NOW - i * 60,
+      }))
+    );
+
+    renderMePage();
+    const historyGroup = await screen.findByTestId("me-group-lpHistory");
+    expect(within(historyGroup).getByText("Liquidity · History")).toBeInTheDocument();
+    expect(within(historyGroup).getByText("12")).toBeInTheDocument();
+    expect(within(historyGroup).getByText("History Market #1")).toBeInTheDocument();
+    expect(within(historyGroup).queryByText("History Market #11")).toBeNull();
+
+    const historyPager = screen.getByTestId("me-pagination-lpHistory");
+    await userEvent.click(within(historyPager).getByRole("button", { name: "Next" }));
+    expect(within(historyGroup).getByText("Page 2 / 2")).toBeInTheDocument();
+    expect(within(historyGroup).getByText("History Market #11")).toBeInTheDocument();
+    expect(within(historyGroup).getByText("History Market #12")).toBeInTheDocument();
+    expect(within(historyGroup).queryByText("History Market #1")).toBeNull();
   });
 });
