@@ -40,7 +40,9 @@ vi.mock("@/hooks/use-program", () => ({
 }));
 
 function buildSummary(rows: PositionRow[]): WalletPositionsSummaryDto {
-  const finalized = rows.filter(({ market }) => isFinalizedStatus(market.status));
+  const finalized = rows.filter(
+    ({ market }) => isFinalizedStatus(market.status) && market.startTs != null && market.startTs > 0
+  );
   return {
     totalMarkets: rows.length,
     sumYes: rows.reduce(
@@ -193,6 +195,7 @@ function makeMarket(seed: number, overrides: Partial<MarketView> = {}): MarketVi
     status: "open",
     winner: null,
     expiry: NOW + 600,
+    startTs: NOW - 900,
     endTs: NOW + 600,
     finishTs: 0,
     bump: 255,
@@ -516,5 +519,58 @@ describe("MePage Claim 跳转分流", () => {
     expect(overview.textContent).not.toContain("28.0000");
     expect(screen.getByText("10.0000")).toBeInTheDocument();
     expect(screen.getByText("8.0000")).toBeInTheDocument();
+  });
+
+  it("旧版 v1 已结算持仓显示旧版说明（legacyNote），不显示可兑付、不显示已输价值0、不给领取入口", async () => {
+    const v1Settled = makeMarket(16, {
+      title: "Legacy V1 ETH Market",
+      status: "resolved",
+      winner: "yes",
+      startTs: undefined,
+      expiry: NOW - 1_200,
+      endTs: NOW - 1_200,
+      finishTs: NOW - 1_195,
+    });
+    const v2Settled = makeMarket(17, {
+      title: "V2 Settled Market",
+      status: "resolved",
+      winner: "yes",
+      startTs: NOW - 1_800,
+      expiry: NOW - 900,
+      endTs: NOW - 900,
+      finishTs: NOW - 895,
+    });
+    positionState.rows = [
+      {
+        market: v1Settled,
+        position: makePosition({ yes: 9_720_000n, no: 0n }),
+      },
+      {
+        market: v2Settled,
+        position: makePosition({ yes: 4_000_000n, no: 0n }),
+      },
+    ];
+
+    renderMePage();
+    await screen.findByText("Legacy V1 ETH Market");
+
+    const v1Link = screen.getByText("Legacy V1 ETH Market").closest("a")!;
+    const v2Link = screen.getByText("V2 Settled Market").closest("a")!;
+
+    // v1 settled row: View link (no #settle-claim), shows legacyNote, no Redeemable, no Lost · Value 0
+    expect(v1Link).toHaveAttribute("href", `/markets/${v1Settled.address.toBase58()}`);
+    expect(v1Link.textContent).toContain(
+      "Created under the previous program version — the current program cannot settle this market."
+    );
+    expect(v1Link.textContent).not.toContain("Redeemable");
+    expect(v1Link.textContent).not.toContain("Lost · Value 0");
+    expect(v1Link.textContent).not.toContain("Claim");
+
+    // v2 settled row: unchanged Claim link + Redeemable 4.00 USDT
+    expect(v2Link).toHaveAttribute("href", `/markets/${v2Settled.address.toBase58()}#settle-claim`);
+    expect(v2Link.textContent).toContain("Redeemable 4.00 USDT");
+
+    // Unclaimed banner counts only the 1 v2 market (4.00 USDT), not v1 (9.72 USDT)
+    expect(screen.getByText(/in 1 finalized market — about 4\.00 USDT/)).toBeInTheDocument();
   });
 });

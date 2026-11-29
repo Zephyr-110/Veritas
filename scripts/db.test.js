@@ -186,7 +186,10 @@ test("decodeMarketFull, upsertMarkets preserves opened_at, and refreshClaimableF
     settledPrice: 96_000_00000000n,
     settledPublishTime: 1_800_000_901n,
   });
-  const decodedResolved = dbLib.decodeMarketFull(resolvedBuf);
+  const decodedResolved = {
+    ...dbLib.decodeMarketFull(resolvedBuf),
+    startTs: 1_800_000_000n,
+  };
   const rowResolved = dbLib.buildMarketRow({
     programId: dbLib.DEFAULT_PROGRAM_ID,
     address: marketPk,
@@ -642,6 +645,105 @@ test("legacy v1 backfill marks only past-48h open v1 markets as windowBurn and k
     updatedAt: pastWindow,
   });
   assert.equal(rowV2Past.status, "open");
+});
+
+test("settled legacy v1 markets produce claimable=0 and backfillLegacyV1Claimable zeroes stale rows idempotently", (t) => {
+  const dbPath = makeTempDbPath("v1-settled-claimable");
+  const db = dbLib.openDb(dbPath);
+  t.after(() => {
+    if (db.open) db.close();
+    cleanupDb(dbPath);
+  });
+
+  const endTs = 1_800_000_900;
+  const v1ResolvedBuf = makeSyntheticMarketBuffer({
+    expiry: BigInt(endTs),
+    endTs: BigInt(endTs),
+    statusByte: 1,
+    winnerTag: 1,
+    winnerSide: 0,
+    finishTs: BigInt(endTs + 3),
+  });
+  const decodedV1 = dbLib.decodeMarketFull(v1ResolvedBuf);
+  const v1Pk = Keypair.generate().publicKey;
+  const v2Pk = Keypair.generate().publicKey;
+  const walletPk = Keypair.generate().publicKey;
+
+  const rowV1 = dbLib.buildMarketRow({
+    programId: dbLib.DEFAULT_PROGRAM_ID,
+    address: v1Pk,
+    account: decodedV1,
+    tokenProgram: TOKEN_PROGRAM_ID,
+    updatedAt: endTs + 10,
+  });
+  const rowV2 = dbLib.buildMarketRow({
+    programId: dbLib.DEFAULT_PROGRAM_ID,
+    address: v2Pk,
+    account: { ...decodedV1, startTs: BigInt(endTs - 900) },
+    tokenProgram: TOKEN_PROGRAM_ID,
+    updatedAt: endTs + 10,
+  });
+  assert.equal(rowV1.start_ts, null);
+  assert.equal(rowV2.start_ts, endTs - 900);
+  assert.equal(dbLib.claimableOf("resolved", "yes", 9_720_000n, 0n, endTs + 3, null), 0n);
+  assert.equal(dbLib.claimableOf("resolved", "yes", 9_720_000n, 0n, endTs + 3, endTs - 900), 9_720_000n);
+
+  dbLib.upsertMarkets(db, [rowV1, rowV2]);
+  dbLib.replaceWalletPositions(db, walletPk.toBase58(), dbLib.DEFAULT_PROGRAM_ID, [
+    {
+      wallet: walletPk.toBase58(),
+      market_address: v1Pk.toBase58(),
+      program_id: dbLib.DEFAULT_PROGRAM_ID,
+      yes_amount: "9720000",
+      no_amount: "0",
+      lp_shares: "0",
+      pending_yes: "0",
+      pending_no: "0",
+      claimable_amount: "9720000",
+      can_claim: 1,
+      collateral_amount: "0",
+      updated_at: endTs + 10,
+    },
+    {
+      wallet: walletPk.toBase58(),
+      market_address: v2Pk.toBase58(),
+      program_id: dbLib.DEFAULT_PROGRAM_ID,
+      yes_amount: "5000000",
+      no_amount: "0",
+      lp_shares: "0",
+      pending_yes: "0",
+      pending_no: "0",
+      claimable_amount: "5000000",
+      can_claim: 1,
+      collateral_amount: "0",
+      updated_at: endTs + 10,
+    },
+  ]);
+
+  // Idempotent backfill clears v1 only
+  assert.equal(dbLib.backfillLegacyV1Claimable(db, dbLib.DEFAULT_PROGRAM_ID, endTs + 20), 1);
+  assert.equal(dbLib.backfillLegacyV1Claimable(db, dbLib.DEFAULT_PROGRAM_ID, endTs + 25), 0);
+
+  const v1After = db
+    .prepare("SELECT claimable_amount, can_claim FROM wallet_positions WHERE market_address = ?")
+    .get(v1Pk.toBase58());
+  const v2After = db
+    .prepare("SELECT claimable_amount, can_claim FROM wallet_positions WHERE market_address = ?")
+    .get(v2Pk.toBase58());
+  assert.deepEqual(v1After, { claimable_amount: "0", can_claim: 0 });
+  assert.deepEqual(v2After, { claimable_amount: "5000000", can_claim: 1 });
+
+  // refreshClaimableForMarket also keeps v1 at 0 and v2 at 5000000
+  dbLib.refreshClaimableForMarket(db, rowV1);
+  dbLib.refreshClaimableForMarket(db, rowV2);
+  assert.deepEqual(
+    db.prepare("SELECT claimable_amount, can_claim FROM wallet_positions WHERE market_address = ?").get(v1Pk.toBase58()),
+    { claimable_amount: "0", can_claim: 0 }
+  );
+  assert.deepEqual(
+    db.prepare("SELECT claimable_amount, can_claim FROM wallet_positions WHERE market_address = ?").get(v2Pk.toBase58()),
+    { claimable_amount: "5000000", can_claim: 1 }
+  );
 });
 
 test("marketDurationBucket maps non-standard parseable durations to 'other' and unparseable titles to null", () => {

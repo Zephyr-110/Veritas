@@ -132,6 +132,10 @@ export default function MarketDetailPage() {
   const nowMs = Date.now();
   const kind = marketKind(market, now);
   const live = kind === "live";
+  const isLegacyV1 = !(market.startTs != null && market.startTs > 0);
+  const isBackfilledVoid = isMarketVoided(market) && market.finishTs <= 0;
+  const hasPosition =
+    hasBet(position) || position.lpShares > 0n || position.pendingYes > 0n || position.pendingNo > 0n;
   const preset = feedByState(market.ocr2State);
   const feedKey = preset?.key;
   const quote = feedKey ? quotes[feedKey] : undefined;
@@ -206,7 +210,7 @@ export default function MarketDetailPage() {
         </div>
         <aside className="desk-rail stack-4 lg:col-start-2 lg:row-start-1 lg:row-span-2">
           {live ? (
-            !(market.startTs != null && market.startTs > 0) ? (
+            isLegacyV1 ? (
               <div data-testid="legacy-trade-disabled">
                 <Card className="stack-2">
                   <div className="section-title">
@@ -221,10 +225,23 @@ export default function MarketDetailPage() {
               <DeskSwitcher market={market} position={position} positionStale={positionStale} />
             )
           ) : null}
+          {!live && isFinalizedStatus(market.status) && isLegacyV1 && !isBackfilledVoid && hasPosition ? (
+            <div data-testid="legacy-claim-disabled">
+              <Card className="stack-2">
+                <div className="section-title">
+                  <StableText k="settle.collect" />
+                </div>
+                <p className="text-sm leading-relaxed text-[var(--warn)]">
+                  <StableText k="market.legacyNote" block />
+                </p>
+              </Card>
+            </div>
+          ) : null}
           <SettleDesk market={market} position={position} />
           {!live &&
           isFinalizedStatus(market.status) &&
-          !(isMarketVoided(market) && market.finishTs <= 0) &&
+          !isLegacyV1 &&
+          !isBackfilledVoid &&
           !(isSandbox && position.lpShares === 0n && position.pendingYes === 0n && position.pendingNo === 0n) ? (
             <LpDesk market={market} position={position} withdrawOnly />
           ) : null}
@@ -572,6 +589,7 @@ function MyPositionStrip({
   const liveYesPrice = accrued ? accrued.yesPrice : market.yesPrice;
   const liveNoPrice = 1 - liveYesPrice;
   const voided = isMarketVoided(market);
+  const isLegacyV1 = !(market.startTs != null && market.startTs > 0);
   const lpPct = formatPoolSharePct(position.lpShares, market.totalLpShares);
   const pendingTotal = pendingValueOf(
     { status: market.status, winner: market.winner, yesPrice: liveYesPrice },
@@ -612,7 +630,7 @@ function MyPositionStrip({
               </span>
             ) : null}
           </>
-        ) : isWon ? (
+        ) : isWon && !isLegacyV1 ? (
           <span className="num font-medium text-[var(--yes)]">
             <StableText k="me.rowRedeemable" vars={{ amount: money(shares, market.decimals) }} />
           </span>
@@ -620,7 +638,7 @@ function MyPositionStrip({
           <span className="text-zinc-500">
             <StableText k="market.lostZero" />
           </span>
-        ) : voided && market.finishTs > 0 ? (
+        ) : voided && market.finishTs > 0 && !isLegacyV1 ? (
           <span className="num text-zinc-300">
             <StableText k="me.rowRedeemable" vars={{ amount: money(shares / 2n, market.decimals) }} />
           </span>
@@ -703,7 +721,9 @@ function PositionCard({
     return Number.isFinite(num) ? `~${num.toFixed(2)} ${COLLATERAL_SYMBOL}` : "";
   };
 
-  const finalizedClaimable = claimableOf(market, position);
+  const isLegacyV1 = !(market.startTs != null && market.startTs > 0);
+  const isBackfilledVoid = isMarketVoided(market) && market.finishTs <= 0;
+  const finalizedClaimable = isLegacyV1 ? 0n : claimableOf(market, position);
   const yesLost = market.status === "resolved" && market.winner === "no";
   const noLost = market.status === "resolved" && market.winner === "yes";
   const lpPct = formatPoolSharePct(position.lpShares, market.totalLpShares);
@@ -793,12 +813,21 @@ function PositionCard({
             </p>
           ) : null}
           {isFinalizedStatus(market.status) &&
-          !(isMarketVoided(market) && market.finishTs <= 0) &&
+          !isLegacyV1 &&
+          !isBackfilledVoid &&
           hasBet(position) ? (
             <Kv
               k={<StableText k="market.redeemableLabel" />}
               v={money(finalizedClaimable, market.decimals)}
             />
+          ) : null}
+          {isFinalizedStatus(market.status) && isLegacyV1 && !isBackfilledVoid ? (
+            <p
+              data-testid="legacy-position-note"
+              className="border-t border-[var(--hair)] pt-2 text-xs leading-relaxed text-[var(--warn)]"
+            >
+              <StableText k="market.legacyNote" block />
+            </p>
           ) : null}
           {position.lpShares > 0n ? (
             <Kv

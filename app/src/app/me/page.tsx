@@ -13,7 +13,14 @@ import { useWalletBalance } from "@/hooks/use-wallet-balance";
 import { maskAmount, useBalanceVisibility } from "@/hooks/use-balance-visibility";
 import { subscribeAccountsWithFallback, type SyncMode } from "@/lib/account-sync";
 import { isQuoteStale } from "@/lib/chainlink";
-import { claimableOf, isVoidedStatus, pendingValueOf, type MarketView, type UserPosition } from "@/lib/markets";
+import {
+  claimableOf,
+  isFinalizedStatus,
+  isVoidedStatus,
+  pendingValueOf,
+  type MarketView,
+  type UserPosition,
+} from "@/lib/markets";
 import { fetchRedemptions } from "@/lib/history";
 import { localizeError } from "@/lib/errors";
 import { explorerAccount, explorerTx, formatFixed, formatUnix, shorten, toUi } from "@/lib/format";
@@ -557,12 +564,13 @@ export default function MePage() {
                 <div className="divide-y divide-[var(--hair)]">
                   {rows.map(({ market, position }) => {
                     const kind = marketKind(market, now);
-                    const claimable = claimableOf(market, position);
+                    const isLegacyV1 = !(market.startTs && market.startTs > 0);
+                    const claimable = isLegacyV1 ? 0n : claimableOf(market, position);
                     const isBackfilledVoid = isVoidedStatus(market.status) && market.finishTs <= 0;
                     const hasLp =
+                      !isLegacyV1 &&
                       !isBackfilledVoid &&
                       (position.lpShares > 0n || position.pendingYes > 0n || position.pendingNo > 0n);
-                    const isLegacyV1 = !(market.startTs && market.startTs > 0);
                     const action: {
                       key: "markets.open" | "markets.actionSettle" | "markets.actionVoid" | "me.actionClaim" | "markets.view";
                       cls: string;
@@ -643,6 +651,14 @@ export default function MePage() {
                               </span>
                             ) : null}
                           </div>
+                          {isLegacyV1 && isFinalizedStatus(market.status) && !isBackfilledVoid ? (
+                            <p
+                              data-testid="me-legacy-note"
+                              className="mt-1 text-[11px] leading-4 text-[var(--warn)]"
+                            >
+                              <StableText k="market.legacyNote" block />
+                            </p>
+                          ) : null}
                         </div>
 
                         <div className="min-w-0">
@@ -760,6 +776,14 @@ export default function MePage() {
                                   vars={{ amount: money(claimable, market.decimals) }}
                                 />
                               </div>
+                            ) : isLegacyV1 ? (
+                              (yesLost && position.no === 0n) || (noLost && position.yes === 0n) ? (
+                                <div className="text-xs text-zinc-500">
+                                  <StableText k="me.lostZero" />
+                                </div>
+                              ) : (
+                                <div className="num text-xs text-zinc-500">—</div>
+                              )
                             ) : position.yes > 0n || position.no > 0n ? (
                               <div className="text-xs text-zinc-500">
                                 <StableText k="me.lostZero" />

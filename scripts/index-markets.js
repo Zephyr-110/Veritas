@@ -550,6 +550,7 @@ async function syncIncremental(
     if (missingFromChain.length) {
       dbLib.deleteMissingMarkets(db, missingFromChain);
     }
+    dbLib.backfillLegacyV1Claimable(db, pidStr);
 
     let evidenceWritten = 0;
     if (backfillEvidenceLimit > 0) {
@@ -612,6 +613,7 @@ async function reindexFull(
       }
     }
     await flushBatch();
+    dbLib.backfillLegacyV1Claimable(db, pid.toBase58());
 
     let evidenceWritten = 0;
     if (withEvidence) {
@@ -781,9 +783,23 @@ async function syncWalletPositions(connection, programId, walletPk, { dbPath } =
       ) {
         continue;
       }
-      const claimable = dbLib.claimableOf(marketRow.status, marketRow.winner, yes, no);
+      const isLegacyV1 = marketRow.start_ts == null || Number(marketRow.start_ts) <= 0;
+      const isBackfilledVoid =
+        dbLib.isVoidedStatus(marketRow.status) && Number(marketRow.finish_ts || 0) <= 0;
+      const claimable = isLegacyV1
+        ? 0n
+        : dbLib.claimableOf(
+            marketRow.status,
+            marketRow.winner,
+            yes,
+            no,
+            marketRow.finish_ts,
+            marketRow.start_ts
+          );
       const finalized = dbLib.isFinalizedStatus(marketRow.status);
       const canClaim =
+        !isLegacyV1 &&
+        !isBackfilledVoid &&
         finalized &&
         (claimable > 0n || lpShares > 0n || pending.yes > 0n || pending.no > 0n)
           ? 1

@@ -367,6 +367,30 @@ export function backfillExpiredV1Markets(opts: {
   return info.changes;
 }
 
+export function backfillLegacyV1Claimable(opts: {
+  programId?: string;
+  nowSec?: number;
+  dbPath?: string;
+} = {}): number {
+  const db = getServerDb(opts.dbPath);
+  const programId = opts.programId?.trim() || DEFAULT_PROGRAM_ID;
+  const nowSec = opts.nowSec ?? Math.floor(Date.now() / 1000);
+  const info = db
+    .prepare<[number, string]>(
+      `UPDATE wallet_positions
+       SET claimable_amount = '0', can_claim = 0, updated_at = ?
+       WHERE program_id = ?
+         AND (can_claim != 0 OR claimable_amount != '0')
+         AND market_address IN (
+           SELECT address FROM markets
+           WHERE program_id = wallet_positions.program_id
+             AND (start_ts IS NULL OR start_ts <= 0)
+         )`
+    )
+    .run(nowSec, programId);
+  return info.changes;
+}
+
 export function backfillOtherDurationBuckets(opts: {
   programId?: string;
   dbPath?: string;
@@ -1227,12 +1251,16 @@ export async function syncWalletPositionsOnDemand(opts: {
           syncedAt
         );
         const winner = (marketRow.winner as Side | null) ?? null;
+        const isLegacyV1 = marketRow.start_ts == null || marketRow.start_ts <= 0;
         const isBackfilledVoid = isVoidedStatus(status) && marketRow.finish_ts <= 0;
-        const claimable = claimableOf(
-          { status, winner, finishTs: marketRow.finish_ts },
-          { yes, no }
-        );
+        const claimable = isLegacyV1
+          ? 0n
+          : claimableOf(
+              { status, winner, finishTs: marketRow.finish_ts, startTs: marketRow.start_ts },
+              { yes, no }
+            );
         const canClaim =
+          !isLegacyV1 &&
           !isBackfilledVoid &&
           isFinalizedStatus(status) &&
           (claimable > 0n || lpShares > 0n || pending.yes > 0n || pending.no > 0n)
@@ -1303,6 +1331,7 @@ export function queryWalletPositionsPage(opts: {
   const programId = opts.programId?.trim() || DEFAULT_PROGRAM_ID;
   const nowSec = Math.floor(Date.now() / 1000);
   backfillExpiredV1Markets({ programId, nowSec, dbPath: opts.dbPath });
+  backfillLegacyV1Claimable({ programId, nowSec, dbPath: opts.dbPath });
   backfillOtherDurationBuckets({ programId, dbPath: opts.dbPath });
   const page = Math.max(1, Math.floor(opts.page ?? 1));
   const pageSize = Math.min(50, Math.max(1, Math.floor(opts.pageSize ?? 30)));
@@ -1377,6 +1406,7 @@ export function queryWalletPositionsPage(opts: {
       nowSec
     );
     const winner = (r.winner as Side | null) ?? null;
+    const isLegacyV1 = r.start_ts == null || r.start_ts <= 0;
     const isBackfilledVoid = isVoidedStatus(status) && r.finish_ts <= 0;
     summaryDecimals = r.decimals;
 
@@ -1394,8 +1424,11 @@ export function queryWalletPositionsPage(opts: {
         4
       )
     );
-    if (isFinalizedStatus(status) && !isBackfilledVoid) {
-      const claimable = claimableOf({ status, winner, finishTs: r.finish_ts }, { yes, no });
+    if (isFinalizedStatus(status) && !isBackfilledVoid && !isLegacyV1) {
+      const claimable = claimableOf(
+        { status, winner, finishTs: r.finish_ts, startTs: r.start_ts },
+        { yes, no }
+      );
       if (claimable > 0n) {
         summary.claimCount += 1;
         sumClaimAtoms += claimable;

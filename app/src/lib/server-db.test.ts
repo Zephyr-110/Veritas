@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { Connection, Keypair } from "@solana/web3.js";
+import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { DEFAULT_PROGRAM_ID, MARKET_SNAPSHOT_DISCRIMINATOR } from "@/lib/constants";
 import { FEEDS } from "@/lib/feeds";
@@ -22,6 +22,7 @@ vi.mock("@/lib/ruling-evidence", async (importOriginal) => {
 
 import {
   backfillExpiredV1Markets,
+  backfillLegacyV1Claimable,
   clearEvidenceHealStateForTests,
   closeServerDb,
   deriveIndexedMarketStatus,
@@ -64,7 +65,7 @@ function seedMarkets(dbPath: string, totalRows: number, nowSec: number) {
     INSERT INTO markets (
       address, program_id, id_hex, bump, creator, title, feed_key, feed_symbol,
       ocr2_state, collateral_mint, token_program, decimals, yes_mint, no_mint,
-      opened_at, expiry, end_ts, finish_ts, duration_sec, duration_bucket,
+      opened_at, start_ts, expiry, end_ts, finish_ts, duration_sec, duration_bucket,
       status, winner, threshold, price_decimals, settle_above, settled_price,
       settled_publish_time, fee_bps, l_zero, last_accrual_ts, cum_yes_per_share,
       cum_no_per_share, reserve_yes, reserve_no, total_lp_shares, yes_pool,
@@ -72,7 +73,7 @@ function seedMarkets(dbPath: string, totalRows: number, nowSec: number) {
     ) VALUES (
       @address, @program_id, @id_hex, 254, @creator, @title, 'btc', 'BTC/USD',
       @ocr2_state, @collateral_mint, @token_program, 6, @yes_mint, @no_mint,
-      @opened_at, @expiry, @expiry, @finish_ts, @duration_sec, @duration_bucket,
+      @opened_at, @opened_at, @expiry, @expiry, @finish_ts, @duration_sec, @duration_bucket,
       @status, @winner, '9500000000000', 8, 1, @settled_price,
       @settled_publish_time, 30, '0', 0, '0',
       '0', '150000000', '150000000', '150000000', '150000000',
@@ -866,5 +867,137 @@ describe("server-db & API routes", () => {
 
     const page = queryWalletPositionsPage({ wallet, programId: DEFAULT_PROGRAM_ID, dbPath });
     expect(page.summary.sumPending).toBeCloseTo(67, 4);
+  });
+
+  it("gates settled legacy v1 markets (start_ts NULL) to claimable=0 while preserving v2 claimable and idempotent backfill", async () => {
+    const nowSec = 1_800_000_000;
+    const addresses = seedMarkets(dbPath, 16, nowSec);
+    const db = getServerDb(dbPath);
+    const wallet = Keypair.generate().publicKey;
+    const walletStr = wallet.toBase58();
+
+    const v1ResolvedAddr = addresses[12]; // resolved, winner = 'yes'
+    const v2ResolvedAddr = addresses[14]; // resolved, winner = 'yes'
+    const v1VoidedAddr = addresses[15]; // convert to on-chain staleBurn v1
+
+    db.prepare("UPDATE markets SET start_ts = NULL WHERE address = ?").run(v1ResolvedAddr);
+    db.prepare(
+      "UPDATE markets SET start_ts = NULL, status = 'staleBurn', winner = NULL, finish_ts = ? WHERE address = ?"
+    ).run(nowSec - 120, v1VoidedAddr);
+
+    // 1. Pre-existing poisoned v1 rows (can_claim=1, claimable_amount>0) + healthy v2 row
+    const insertPos = db.prepare(`
+      INSERT INTO wallet_positions (
+        wallet, market_address, program_id, yes_amount, no_amount, lp_shares,
+        pending_yes, pending_no, claimable_amount, can_claim, collateral_amount, updated_at
+      ) VALUES (?, ?, ?, ?, '0', ?, '0', '0', ?, ?, '0', ?)
+    `);
+    insertPos.run(walletStr, v1ResolvedAddr, DEFAULT_PROGRAM_ID, "9720000", "0", "9720000", 1, nowSec);
+    insertPos.run(walletStr, v1VoidedAddr, DEFAULT_PROGRAM_ID, "4000000", "2000000", "2000000", 1, nowSec);
+    insertPos.run(walletStr, v2ResolvedAddr, DEFAULT_PROGRAM_ID, "5000000", "0", "5000000", 1, nowSec);
+
+    const countV1Claimable = () =>
+      (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS cnt
+             FROM wallet_positions wp
+             INNER JOIN markets m ON m.address = wp.market_address
+             WHERE wp.can_claim = 1 AND (m.start_ts IS NULL OR m.start_ts <= 0)`
+          )
+          .get() as { cnt: number }
+      ).cnt;
+
+    expect(countV1Claimable()).toBe(2);
+
+    // First backfill zeroes both v1 rows, leaves v2 untouched
+    const firstChanged = backfillLegacyV1Claimable({ programId: DEFAULT_PROGRAM_ID, nowSec, dbPath });
+    expect(firstChanged).toBe(2);
+    expect(countV1Claimable()).toBe(0);
+
+    // Second backfill is strictly idempotent (0 rows changed)
+    const secondChanged = backfillLegacyV1Claimable({ programId: DEFAULT_PROGRAM_ID, nowSec, dbPath });
+    expect(secondChanged).toBe(0);
+
+    const v1Row = db
+      .prepare("SELECT claimable_amount, can_claim FROM wallet_positions WHERE wallet = ? AND market_address = ?")
+      .get(walletStr, v1ResolvedAddr) as { claimable_amount: string; can_claim: number };
+    expect(v1Row).toEqual({ claimable_amount: "0", can_claim: 0 });
+
+    const v2Row = db
+      .prepare("SELECT claimable_amount, can_claim FROM wallet_positions WHERE wallet = ? AND market_address = ?")
+      .get(walletStr, v2ResolvedAddr) as { claimable_amount: string; can_claim: number };
+    expect(v2Row).toEqual({ claimable_amount: "5000000", can_claim: 1 });
+
+    // Summary excludes v1 settled/voided markets (both token claimable and LP) and counts only v2
+    const page = queryWalletPositionsPage({ wallet: walletStr, programId: DEFAULT_PROGRAM_ID, dbPath });
+    expect(page.summary.claimCount).toBe(1);
+    expect(page.summary.claimTotal).toBe(5);
+    expect(page.summary.lpUnclaimed).toBe(false);
+
+    // 2. Sync path (syncWalletPositionsOnDemand) writes can_claim=0 for v1 and can_claim=1 for v2
+    const v1Mints = db
+      .prepare("SELECT yes_mint FROM markets WHERE address = ?")
+      .get(v1ResolvedAddr) as { yes_mint: string };
+    const v2Mints = db
+      .prepare("SELECT yes_mint FROM markets WHERE address = ?")
+      .get(v2ResolvedAddr) as { yes_mint: string };
+
+    const makeSplTokenData = (mintStr: string, amount: bigint) => {
+      const data = Buffer.alloc(165);
+      new PublicKey(mintStr).toBuffer().copy(data, 0);
+      wallet.toBuffer().copy(data, 32);
+      data.writeBigUInt64LE(amount, 64);
+      data.writeUInt8(1, 108); // AccountState.Initialized
+      return data;
+    };
+
+    const fakeConn = {
+      rpcEndpoint: "https://api.devnet.solana.com",
+      getTokenAccountsByOwner: vi.fn(async () => ({
+        value: [
+          {
+            pubkey: Keypair.generate().publicKey,
+            account: {
+              owner: TOKEN_PROGRAM_ID,
+              lamports: 2_039_280,
+              executable: false,
+              rentEpoch: 0,
+              data: makeSplTokenData(v1Mints.yes_mint, 9_720_000n),
+            },
+          },
+          {
+            pubkey: Keypair.generate().publicKey,
+            account: {
+              owner: TOKEN_PROGRAM_ID,
+              lamports: 2_039_280,
+              executable: false,
+              rentEpoch: 0,
+              data: makeSplTokenData(v2Mints.yes_mint, 5_000_000n),
+            },
+          },
+        ],
+      })),
+      getProgramAccounts: vi.fn(async () => []),
+    } as unknown as Connection;
+
+    delete process.env.VERITAS_DISABLE_ON_DEMAND_SYNC;
+    await syncWalletPositionsOnDemand({
+      wallet: walletStr,
+      programId: DEFAULT_PROGRAM_ID,
+      forceRefresh: true,
+      dbPath,
+      connectionOverride: fakeConn,
+    });
+
+    const syncedV1 = db
+      .prepare("SELECT claimable_amount, can_claim FROM wallet_positions WHERE wallet = ? AND market_address = ?")
+      .get(walletStr, v1ResolvedAddr) as { claimable_amount: string; can_claim: number };
+    const syncedV2 = db
+      .prepare("SELECT claimable_amount, can_claim FROM wallet_positions WHERE wallet = ? AND market_address = ?")
+      .get(walletStr, v2ResolvedAddr) as { claimable_amount: string; can_claim: number };
+
+    expect(syncedV1).toEqual({ claimable_amount: "0", can_claim: 0 });
+    expect(syncedV2).toEqual({ claimable_amount: "5000000", can_claim: 1 });
   });
 });

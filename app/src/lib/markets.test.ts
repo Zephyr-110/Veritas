@@ -597,4 +597,13 @@ describe("claimableOf", () => {
     expect(claimableOf({ status: "windowBurn", winner: null }, { yes: 1n, no: 1n })).toBe(0n);
     expect(claimableOf({ status: "windowBurn", winner: null }, { yes: 5n, no: 2n })).toBe(3n);
   });
+
+  it("旧版 v1 市场（startTs 为空或 <=0）一律返回 0，v2 市场（startTs > 0）保持不变", () => {
+    expect(claimableOf({ status: "resolved", winner: "yes", startTs: undefined }, { yes: 9_720_000n, no: 0n })).toBe(0n);
+    expect(claimableOf({ status: "resolved", winner: "yes", startTs: null }, { yes: 9_720_000n, no: 0n })).toBe(0n);
+    expect(claimableOf({ status: "resolved", winner: "no", startTs: 0 }, { yes: 0n, no: 5_000_000n })).toBe(0n);
+    expect(claimableOf({ status: "staleBurn", winner: null, finishTs: 1_800_000_000, startTs: null }, { yes: 4n, no: 4n })).toBe(0n);
+    expect(claimableOf({ status: "resolved", winner: "yes", startTs: 1_800_000_000 }, { yes: 9_720_000n, no: 0n })).toBe(9_720_000n);
+    expect(claimableOf({ status: "staleBurn", winner: null, finishTs: 1_800_000_900, startTs: 1_800_000_000 }, { yes: 4n, no: 4n })).toBe(4n);
+  });
 });

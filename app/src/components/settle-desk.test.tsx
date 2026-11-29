@@ -507,6 +507,39 @@ describe("SettleDesk 裁决与超时作废", () => {
     expect(screen.queryByRole("button", { name: "Void market" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Take snapshot" })).toBeNull();
   });
+
+  it("v1 老盘（无 startTs）已结算或已作废时不渲染兑付、合并或销毁按钮", () => {
+    const now = Math.floor(Date.now() / 1000);
+    const v1Resolved = makeMarket({
+      status: "resolved",
+      winner: "yes",
+      startTs: undefined,
+      creator: USER_KEY,
+      expiry: now - CLAIM_WINDOW - 200,
+      endTs: now - CLAIM_WINDOW - 200,
+      finishTs: now - CLAIM_WINDOW - 100,
+    });
+    renderDesk(v1Resolved, makePosition({ yes: 9_720_000n, no: 0n }));
+    expect(screen.queryByRole("button", { name: /Redeem/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close & sweep" })).toBeNull();
+    cleanup();
+
+    const v1Voided = makeMarket({
+      status: "staleBurn",
+      startTs: undefined,
+      finishTs: now - 600,
+    });
+    renderDesk(v1Voided, makePosition({ yes: 4_000_000n, no: 2_000_000n }));
+    expect(screen.queryByRole("button", { name: /Redeem/ })).toBeNull();
+    cleanup();
+
+    const v1Open = makeMarket({
+      status: "open",
+      startTs: undefined,
+    });
+    renderDesk(v1Open, makePosition({ yes: 3_000_000n, no: 3_000_000n }));
+    expect(screen.queryByRole("button", { name: /Merge/ })).toBeNull();
+  });
 });
 
 describe("SettleDesk 30 天后销毁关户（Burn）", () => {

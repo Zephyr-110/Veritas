@@ -95,15 +95,25 @@ export function isFinalizedStatus(status: MarketStatusName): boolean {
   return status === "resolved" || isVoidedStatus(status);
 }
 
+export function isLegacyV1Market(market: { startTs?: number | null }): boolean {
+  return !(market.startTs != null && market.startTs > 0);
+}
+
 /**
  * Single source of truth for redeemable collateral atoms matching on-chain
  * `get_collateral.rs`: winner redeems 1:1; voided markets redeem each mint
  * independently at `floor(amount / 2)` (`yes / 2n + no / 2n`).
+ * Legacy v1 markets (409-byte layout, `startTs` absent) cannot be deserialized
+ * by the v2 program (`AccountDidNotDeserialize`, 3003), so when `startTs` is
+ * supplied and non-positive/absent they always yield `0n`.
  */
 export function claimableOf(
-  market: Pick<MarketView, "status" | "winner"> & { finishTs?: number },
+  market: Pick<MarketView, "status" | "winner"> & { finishTs?: number; startTs?: number | null },
   position: Pick<UserPosition, "yes" | "no">
 ): bigint {
+  if ("startTs" in market && isLegacyV1Market(market)) {
+    return 0n;
+  }
   if (market.status === "resolved") {
     return market.winner === "yes" ? position.yes : market.winner === "no" ? position.no : 0n;
   }

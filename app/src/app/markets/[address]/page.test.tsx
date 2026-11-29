@@ -85,11 +85,13 @@ vi.mock("next/link", () => ({
 }));
 
 let currentMarket: MarketView = makeExpiredMarket();
+let currentPosition: UserPosition = emptyPos;
+let currentWallet: PublicKey | null = null;
 
 vi.mock("@/hooks/use-market", () => ({
   useMarket: () => ({
     market: currentMarket,
-    position: emptyPos,
+    position: currentPosition,
     positionStale: false,
     loading: false,
     refreshing: false,
@@ -111,7 +113,7 @@ vi.mock("@/hooks/use-feeds", () => ({
 }));
 
 vi.mock("@/components/guest-session", () => ({
-  useGuestSession: () => ({ effectivePublicKey: null, isSandbox: false }),
+  useGuestSession: () => ({ effectivePublicKey: currentWallet, isSandbox: false }),
 }));
 
 vi.mock("@/components/providers", () => ({
@@ -140,7 +142,7 @@ vi.mock("@/components/trade-desk", () => ({
 }));
 
 vi.mock("@/components/lp-desk", () => ({
-  LpDesk: () => null,
+  LpDesk: () => <div data-testid="mock-lp-desk">LpDesk</div>,
 }));
 
 vi.mock("@/components/ruling-evidence", () => ({
@@ -153,6 +155,8 @@ afterEach(() => {
   cleanup();
   setLocale("en");
   currentMarket = makeExpiredMarket();
+  currentPosition = emptyPos;
+  currentWallet = null;
   currentQuotes = emptyQuotes();
 });
 
@@ -303,5 +307,65 @@ describe("MarketDetailPage StatusBand settlement rule wrapping", () => {
     expect(screen.queryByText("正卡在判定价格上")).toBeNull();
     expect(screen.getByText(/NO 占先/)).toBeInTheDocument();
     expect(screen.getByText(/低于 0\.002/)).toBeInTheDocument();
+  });
+
+  it("shows legacyNote and hides Redeemable/LP withdraw on settled v1 positions while keeping v2 and derived voided markets intact", () => {
+    currentWallet = new PublicKey(Buffer.alloc(32, 9));
+    currentPosition = { ...emptyPos, yes: 9_720_000n, lpShares: 1_000_000n };
+
+    // 1. Settled legacy v1 market with winning position
+    currentMarket = {
+      ...makeExpiredMarket(),
+      startTs: undefined,
+      status: "resolved",
+      winner: "yes",
+      finishTs: NOW - 20,
+    };
+    const { rerender } = render(
+      <LocaleProvider>
+        <MarketDetailPage />
+      </LocaleProvider>
+    );
+    expect(screen.getByTestId("legacy-claim-disabled")).toHaveTextContent(
+      "Created under the previous program version — the current program cannot settle this market."
+    );
+    expect(screen.getByTestId("legacy-position-note")).toBeInTheDocument();
+    expect(screen.queryByTestId("mock-lp-desk")).toBeNull();
+    expect(screen.queryByText(/Redeemable/)).toBeNull();
+
+    // 2. Derived backfilled void (windowBurn, finishTs=0) keeps existing gate without false Redeemable
+    currentMarket = {
+      ...makeExpiredMarket(),
+      startTs: undefined,
+      status: "windowBurn",
+      winner: null,
+      finishTs: 0,
+    };
+    rerender(
+      <LocaleProvider>
+        <MarketDetailPage />
+      </LocaleProvider>
+    );
+    expect(screen.queryByTestId("legacy-claim-disabled")).toBeNull();
+    expect(screen.queryByTestId("mock-lp-desk")).toBeNull();
+    expect(screen.queryByText(/Redeemable/)).toBeNull();
+
+    // 3. Settled v2 market keeps Redeemable and LP withdraw intact
+    currentMarket = {
+      ...makeExpiredMarket(),
+      startTs: NOW - 150,
+      status: "resolved",
+      winner: "yes",
+      finishTs: NOW - 20,
+    };
+    rerender(
+      <LocaleProvider>
+        <MarketDetailPage />
+      </LocaleProvider>
+    );
+    expect(screen.queryByTestId("legacy-claim-disabled")).toBeNull();
+    expect(screen.queryByTestId("legacy-position-note")).toBeNull();
+    expect(screen.getByTestId("mock-lp-desk")).toBeInTheDocument();
+    expect(screen.getAllByText(/Redeemable/).length).toBeGreaterThanOrEqual(1);
   });
 });

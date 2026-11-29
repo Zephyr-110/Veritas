@@ -137,6 +137,7 @@ function makeMarket(): MarketView {
     status: "open",
     winner: null,
     expiry: 1_767_226_500,
+    startTs: 1_767_225_600,
     endTs: 1_767_226_500,
     finishTs: 0,
     bump: 255,
