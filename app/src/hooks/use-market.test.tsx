@@ -55,7 +55,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("@/hooks/use-feeds", () => ({ useFeeds: () => ({ quotes: {}, ready: false }) }));
-vi.mock("@/components/market-visuals", () => ({ PriceChartCard: () => null }));
+vi.mock("@/components/market-visuals", () => ({ PriceChartCard: () => null, LiquidityCard: () => null }));
 
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children: ReactNode }) => (
@@ -344,5 +344,55 @@ describe("useMarket + GuestSession A1/A6 integration", () => {
     expect(screen.getByTestId("sync-mode")).toHaveTextContent("stale");
     expect(screen.getByTestId("pos-stale")).toHaveTextContent("true");
     expect(screen.getAllByText("Cached").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("P3: 真实钱包在慢网络 / 余额读取失败时不显示假 0，展示明确加载与失败重试态并在重试后恢复真实余额", async () => {
+    walletState.publicKey = Keypair.generate().publicKey;
+    walletState.connected = true;
+
+    let rejectPos!: (e: Error) => void;
+    let rejectBal!: (e: Error) => void;
+    fetchPosition.mockImplementationOnce(
+      () => new Promise<UserPosition>((_resolve, reject) => { rejectPos = reject; })
+    );
+    connectionMock.getBalance.mockImplementationOnce(
+      () => new Promise<number>((_resolve, reject) => { rejectBal = reject; })
+    );
+
+    render(
+      <Providers>
+        <MarketDetailPage />
+      </Providers>
+    );
+
+    // Market loads while position & wallet balance are still in-flight -> loading state, NO fake 0.00 USDT
+    await screen.findByTestId("trade-balance-loading");
+    expect(screen.queryByText(/Balance 0\.00 USDT/)).toBeNull();
+    expect(screen.queryByText(/Insufficient USDT/)).toBeNull();
+
+    // Both initial fetches fail (and React Query's single retry also fails) -> error + Retry state, NO fake 0.00 USDT
+    fetchPosition.mockRejectedValue(new Error("RPC timeout"));
+    connectionMock.getBalance.mockRejectedValue(new Error("RPC timeout"));
+    await act(async () => {
+      rejectPos(new Error("RPC timeout"));
+      rejectBal(new Error("RPC timeout"));
+    });
+
+    const errEl = await screen.findByTestId("trade-balance-error", {}, { timeout: 5000 });
+    expect(errEl).toHaveTextContent("Balance unavailable");
+    expect(screen.queryByText(/Balance 0\.00 USDT/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "faucet" })).toBeNull();
+
+    // RPC recovers and user clicks Retry -> real balance displays
+    fetchPosition.mockResolvedValue(makePos(589_959_460_000n));
+    connectionMock.getBalance.mockResolvedValue(5_690_580_000);
+    unpackAmount.mockReturnValue(589_959_460_000n);
+
+    const retryButtons = screen.getAllByRole("button", { name: "Retry" });
+    await userEvent.click(retryButtons[0]);
+
+    await waitFor(() => {
+      expect(screen.getByText("Balance 589959.46 USDT")).toBeInTheDocument();
+    });
   });
 });

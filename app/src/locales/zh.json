@@ -61,6 +61,8 @@
     "action": "操作",
     "balance": "余额 {amount}",
     "testBalance": "测试余额 {amount}",
+    "balanceLoading": "余额读取中…",
+    "balanceError": "余额读取失败",
     "hideBalances": "隐藏余额",
     "showBalances": "显示余额"
   },
@@ -375,7 +377,9 @@
     "invalid": "请输入有效数量",
     "enter": "请输入数量",
     "noCollateral": "{symbol} 不足",
-    "noShares": "{side} 不足"
+    "noShares": "{side} 不足",
+    "balanceLoading": "正在读取余额…",
+    "balanceError": "余额读取失败"
   },
   "lp": {
     "title": "提供流动性",
@@ -409,7 +413,9 @@
     "notLive": "仅进行中的市场接受流动性",
     "noCollateral": "{symbol} 不足",
     "noShares": "LP 份额不足",
-    "cannotYet": "现在不能撤资"
+    "cannotYet": "现在不能撤资",
+    "balanceLoading": "正在读取余额…",
+    "balanceError": "余额读取失败"
   },
   "quotes": {
     "ageSec": "{n} 秒前",
@@ -519,6 +525,7 @@
     "emptyPositions": "无持仓。",
     "emptyPending": "无做市待领。",
     "emptyRedeem": "最近签名窗口内无兑付记录。",
+    "balanceError": "无法从 RPC 读取钱包余额。",
     "redeemError": "无法从 RPC 读取兑付记录。",
     "redeemErrorHint": "公共 RPC 可能暂时限流或不可达，请稍后重试。",
     "redeemTx": "兑付",
@@ -681,7 +688,7 @@
     "insufficient": "余额不足。请充值。",
     "blockhash": "区块哈希已过期。请重试。",
     "rejected": "已在钱包中拒绝签名。",
-    "walletSign": "钱包拒绝或签名异常。请确认钱包已切换到 Solana Devnet 且 SOL 充足（建议使用 Phantom）。",
+    "walletSign": "钱包签名阶段失败，原始错误已记入浏览器控制台日志，请重试。",
     "rpc": "无法连接 RPC。请检查设置。",
     "rpcAuth": "RPC 拒绝请求。请检查 API 密钥。",
     "rpcRate": "RPC 限流。请稍后重试。",

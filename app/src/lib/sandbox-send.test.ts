@@ -209,4 +209,44 @@ describe("sendSandboxIxs", () => {
     expect(sig).toBe("sig-wallet-poll-ok");
     expect(getSignatureStatuses).toHaveBeenCalled();
   });
+
+  it("real wallet sendIxs logs full raw wallet signing error to console and rethrows the exact error", async () => {
+    const kp = Keypair.generate();
+    const rawErr = Object.assign(new Error("Unexpected error"), {
+      name: "WalletSignTransactionError",
+      error: new Error("Internal JSON-RPC error."),
+    });
+    const wallet = {
+      publicKey: kp.publicKey,
+      signTransaction: vi.fn().mockRejectedValue(rawErr),
+      signAllTransactions: vi.fn(),
+    };
+    const connection = {
+      getLatestBlockhash: vi.fn().mockResolvedValue({
+        blockhash: "11111111111111111111111111111111",
+        lastValidBlockHeight: 500,
+      }),
+      simulateTransaction: vi.fn().mockResolvedValue({ value: { err: null, logs: [] } }),
+      sendRawTransaction: vi.fn(),
+    } as unknown as Connection;
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      await expect(sendIxs(connection, wallet, [makeDummyIx(kp.publicKey)])).rejects.toBe(rawErr);
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      expect(errSpy).toHaveBeenCalledWith(
+        "[veritas-tx] wallet.signTransaction",
+        expect.objectContaining({
+          name: "WalletSignTransactionError",
+          message: "Unexpected error",
+          classifiedAs: "errors.walletSign",
+          cause: { name: "Error", message: "Internal JSON-RPC error." },
+        }),
+        rawErr
+      );
+      expect(connection.sendRawTransaction).not.toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
 });

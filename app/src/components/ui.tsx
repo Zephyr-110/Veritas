@@ -31,7 +31,7 @@ import {
 import { explorerAccount, explorerTx, formatFixed, shorten } from "@/lib/format";
 import { deserializeMarket, type MarketsPageResponse } from "@/lib/market-dto";
 import type { MarketView } from "@/lib/markets";
-import { parseTxError } from "@/lib/errors";
+import { logTxErrorOnce, parseTxError } from "@/lib/errors";
 import { sendIxs, mustWallet } from "@/lib/send";
 import type { ClusterName } from "@/lib/types";
 import { useI18n, useLocale, useT } from "@/i18n/provider";
@@ -480,6 +480,7 @@ export function useTx() {
       bump();
       return sig;
     } catch (err) {
+      logTxErrorOnce(opts?.action ?? label, err);
       push("err", t("tx.failed", { label }), parseTxError(err), undefined, opts);
       return null;
     } finally {

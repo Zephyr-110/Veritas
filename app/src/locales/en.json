@@ -61,6 +61,8 @@
     "action": "Action",
     "balance": "Balance {amount}",
     "testBalance": "Test balance {amount}",
+    "balanceLoading": "Balance loading…",
+    "balanceError": "Balance unavailable",
     "hideBalances": "Hide balances",
     "showBalances": "Show balances"
   },
@@ -375,7 +377,9 @@
     "invalid": "Enter a valid size",
     "enter": "Enter a size",
     "noCollateral": "Insufficient {symbol}",
-    "noShares": "Insufficient {side}"
+    "noShares": "Insufficient {side}",
+    "balanceLoading": "Loading balance…",
+    "balanceError": "Balance unavailable"
   },
   "lp": {
     "title": "Provide liquidity",
@@ -409,7 +413,9 @@
     "notLive": "Only live markets accept liquidity",
     "noCollateral": "Insufficient {symbol}",
     "noShares": "Insufficient LP shares",
-    "cannotYet": "Cannot withdraw"
+    "cannotYet": "Cannot withdraw",
+    "balanceLoading": "Loading balance…",
+    "balanceError": "Balance unavailable"
   },
   "quotes": {
     "ageSec": "{n}s ago",
@@ -519,6 +525,7 @@
     "emptyPositions": "No inventory.",
     "emptyPending": "No pending LP inventory.",
     "emptyRedeem": "No redemption signatures in the recent history window.",
+    "balanceError": "Could not load wallet balance from RPC.",
     "redeemError": "Could not load redemption history from RPC.",
     "redeemErrorHint": "Public RPC may be rate-limited or temporarily unavailable. Please retry in a moment.",
     "redeemTx": "Redemption",
@@ -681,7 +688,7 @@
     "insufficient": "Insufficient balance. Fund the wallet.",
     "blockhash": "Blockhash expired. Retry.",
     "rejected": "Signature rejected in the wallet.",
-    "walletSign": "Wallet failed to sign. Confirm your wallet is on Solana Devnet with enough SOL (Phantom recommended).",
+    "walletSign": "Wallet signing failed. The raw error has been logged to the browser console — please try again.",
     "rpc": "RPC unreachable. Check Settings.",
     "rpcAuth": "RPC rejected the request. Check the API key.",
     "rpcRate": "RPC rate-limited. Wait and retry.",

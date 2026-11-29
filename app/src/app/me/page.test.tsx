@@ -129,19 +129,22 @@ const walletBalanceMock = vi.hoisted(() => ({
     usdtDecimals: number;
     solLamports: number;
   } | null,
+  loading: false,
+  error: null as unknown,
   isSandbox: false,
+  refetch: vi.fn(),
 }));
 
 vi.mock("@/hooks/use-wallet-balance", () => ({
   useWalletBalance: () => ({
     data: walletBalanceMock.data,
-    loading: false,
+    loading: walletBalanceMock.loading,
     refreshing: false,
     stale: false,
     updatedAt: NOW * 1000,
-    error: null,
+    error: walletBalanceMock.error,
     isSandbox: walletBalanceMock.isSandbox,
-    refetch: vi.fn(),
+    refetch: walletBalanceMock.refetch,
   }),
 }));
 
@@ -256,7 +259,10 @@ beforeEach(() => {
   window.localStorage.clear();
   resetBalanceVisibilityForTests();
   walletBalanceMock.data = { usdtAtoms: 25_000_000n, usdtDecimals: 6, solLamports: 1_500_000_000 };
+  walletBalanceMock.loading = false;
+  walletBalanceMock.error = null;
   walletBalanceMock.isSandbox = false;
+  walletBalanceMock.refetch.mockReset();
 });
 
 afterEach(() => cleanup());
@@ -572,5 +578,25 @@ describe("MePage Claim 跳转分流", () => {
 
     // Unclaimed banner counts only the 1 v2 market (4.00 USDT), not v1 (9.72 USDT)
     expect(screen.getByText(/in 1 finalized market — about 4\.00 USDT/)).toBeInTheDocument();
+  });
+
+  it("持仓正常返回但链上余额读取失败时，账户总览展示明确失败提示与重试按钮", async () => {
+    walletBalanceMock.data = null;
+    walletBalanceMock.loading = false;
+    walletBalanceMock.error = new Error("RPC timeout");
+    positionState.rows = [
+      {
+        market: makeMarket(18, { title: "Indexed Position Market" }),
+        position: makePosition({ yes: 5_000_000n }),
+      },
+    ];
+
+    renderMePage();
+    await screen.findByText("Indexed Position Market");
+
+    const errBanner = screen.getByTestId("me-balance-error");
+    expect(errBanner).toHaveTextContent("Could not load wallet balance from RPC.");
+    await userEvent.click(errBanner.querySelector("button")!);
+    expect(walletBalanceMock.refetch).toHaveBeenCalledTimes(1);
   });
 });

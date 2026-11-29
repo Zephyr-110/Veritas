@@ -9,6 +9,8 @@ import { ixAddLiquidity, ixGetLiquidity } from "@/lib/instructions";
 import { isFinalizedStatus, marketPhase, type MarketView, type UserPosition } from "@/lib/markets";
 import { useProgram } from "@/hooks/use-program";
 import { useNow } from "@/hooks/use-now";
+import { useWalletBalance } from "@/hooks/use-wallet-balance";
+import { useSettings } from "@/components/providers";
 import { Button, Card, Chip, PopNum, SegTabs, StableText, TextInput, openWalletModal, useTx } from "./ui";
 import { useT } from "@/i18n/provider";
 import { useGuestSession } from "./guest-session";
@@ -16,21 +18,45 @@ import { useGuestSession } from "./guest-session";
 export function LpDesk({
   market,
   position,
+  positionLoading = false,
+  positionError = false,
+  onRetryPosition,
   withdrawOnly = false,
 }: {
   market: MarketView;
   position: UserPosition;
+  positionLoading?: boolean;
+  positionError?: boolean;
+  onRetryPosition?: () => void;
   withdrawOnly?: boolean;
 }) {
   const program = useProgram();
   const { publicKey } = useWallet();
   const { isSandbox, locked } = useGuestSession();
   const { busy, run } = useTx();
+  const { settings } = useSettings();
+  const walletBalance = useWalletBalance();
   const now = useNow();
   const t = useT();
   const live = marketPhase(market, now).live;
   const onlyWithdraw = withdrawOnly || isFinalizedStatus(market.status);
   const sim = !publicKey && !isSandbox && !onlyWithdraw;
+  const matchesSettingsMint =
+    market.collateralMint.toBase58() === settings.collateralMint.trim();
+  const walletMatchesMarketMint = Boolean(walletBalance.data && matchesSettingsMint);
+  const positionLoaded = !positionLoading && !positionError;
+  const collateralReady = walletMatchesMarketMint || positionLoaded;
+  const collateralLoading =
+    !sim && !isSandbox && !collateralReady && (positionLoading || (matchesSettingsMint && walletBalance.loading));
+  const collateralError = !sim && !isSandbox && !collateralReady && !collateralLoading;
+  const effectiveCollateral = walletMatchesMarketMint
+    ? walletBalance.data!.usdtAtoms
+    : position.collateral;
+  const effectiveCollateralDecimals = walletMatchesMarketMint
+    ? walletBalance.data!.usdtDecimals
+    : market.decimals;
+  const withdrawLoading = !sim && !isSandbox && positionLoading;
+  const withdrawError = !sim && !isSandbox && !positionLoading && positionError;
   const [tab, setTab] = useState<"add" | "withdraw">("add");
   const activeTab = onlyWithdraw ? "withdraw" : tab;
   const [amount, setAmount] = useState("2");
@@ -98,13 +124,21 @@ export function LpDesk({
               ? null
               : !publicKey
                 ? { key: "lpDisable.connect" }
-                : activeTab === "add" && parsed.value > position.collateral
-                  ? { key: "lpDisable.noCollateral", vars: { symbol: COLLATERAL_SYMBOL } }
-                  : activeTab === "withdraw" && parsed.value > position.lpShares
-                    ? { key: "lpDisable.noShares" }
-                    : !program
-                      ? { key: "errors.badAddress" }
-                      : null;
+                : activeTab === "add" && collateralLoading
+                  ? { key: "lpDisable.balanceLoading" }
+                  : activeTab === "add" && collateralError
+                    ? { key: "lpDisable.balanceError" }
+                    : activeTab === "add" && parsed.value > effectiveCollateral
+                      ? { key: "lpDisable.noCollateral", vars: { symbol: COLLATERAL_SYMBOL } }
+                      : activeTab === "withdraw" && withdrawLoading
+                        ? { key: "lpDisable.balanceLoading" }
+                        : activeTab === "withdraw" && withdrawError
+                          ? { key: "lpDisable.balanceError" }
+                          : activeTab === "withdraw" && parsed.value > position.lpShares
+                            ? { key: "lpDisable.noShares" }
+                            : !program
+                              ? { key: "errors.badAddress" }
+                              : null;
 
   const submit = async () => {
     if (sim || isSandbox) {
@@ -185,11 +219,36 @@ export function LpDesk({
         )}
         {!sim && activeTab === "add" ? (
           <div className="text-right text-xs text-zinc-500">
-            <StableText
-              k="common.balance"
-              vars={{ amount: `${formatFixed(position.collateral, market.decimals, 2)} ${COLLATERAL_SYMBOL}` }}
-              align="end"
-            />
+            {collateralLoading ? (
+              <span data-testid="lp-balance-loading" className="text-zinc-400">
+                <StableText k="common.balanceLoading" align="end" />
+              </span>
+            ) : collateralError ? (
+              <span
+                data-testid="lp-balance-error"
+                className="inline-flex items-center justify-end gap-2 text-[var(--warn)]"
+              >
+                <StableText k="common.balanceError" align="end" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    void walletBalance.refetch();
+                    onRetryPosition?.();
+                  }}
+                  className="link-accent underline underline-offset-2"
+                >
+                  <StableText k="common.retry" />
+                </button>
+              </span>
+            ) : (
+              <StableText
+                k="common.balance"
+                vars={{
+                  amount: `${formatFixed(effectiveCollateral, effectiveCollateralDecimals, 2)} ${COLLATERAL_SYMBOL}`,
+                }}
+                align="end"
+              />
+            )}
           </div>
         ) : null}
         <TextInput

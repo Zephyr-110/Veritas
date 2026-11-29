@@ -1,5 +1,17 @@
-import { describe, it, expect } from "vitest";
-import { parseTxError, localizeError } from "@/lib/errors";
+import { describe, it, expect, vi, afterEach } from "vitest";
+import {
+  describeRawTxError,
+  logTxError,
+  logTxErrorOnce,
+  parseTxError,
+  localizeError,
+} from "@/lib/errors";
+import { setLocale } from "@/i18n/store";
+
+afterEach(() => {
+  setLocale("en");
+  vi.restoreAllMocks();
+});
 
 describe("errors", () => {
   describe("parseTxError", () => {
@@ -111,6 +123,55 @@ describe("errors", () => {
     it("falls back to generic for null/undefined", () => {
       expect(localizeError(null)).toBeTruthy();
       expect(localizeError(undefined)).toBeTruthy();
+    });
+
+    it("walletSign copy honestly describes signing failure + console log + retry without claiming Devnet/SOL causes", () => {
+      setLocale("en");
+      const en = localizeError("errors.walletSign");
+      expect(en).toMatch(/sign/i);
+      expect(en).toMatch(/console/i);
+      expect(en).toMatch(/try again/i);
+      expect(en).not.toMatch(/\b(devnet|SOL|Phantom)\b/i);
+
+      setLocale("zh");
+      const zh = localizeError("errors.walletSign");
+      expect(zh).toContain("签名");
+      expect(zh).toContain("控制台");
+      expect(zh).toContain("重试");
+      expect(zh).not.toMatch(/Devnet|SOL|Phantom|拒绝/i);
+    });
+  });
+
+  describe("describeRawTxError & logTxError", () => {
+    it("preserves full raw wallet error name, message, and nested cause in console without swallowing classification", () => {
+      const inner = new Error("Phantom simulation timeout");
+      const rawErr = Object.assign(new Error("Unexpected error"), {
+        name: "WalletSignTransactionError",
+        error: inner,
+      });
+      const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      const summary = describeRawTxError(rawErr);
+      expect(summary).toEqual({
+        name: "WalletSignTransactionError",
+        message: "Unexpected error",
+        classifiedAs: "errors.walletSign",
+        cause: {
+          name: "Error",
+          message: "Phantom simulation timeout",
+        },
+      });
+
+      logTxError("wallet.signTransaction", rawErr);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy).toHaveBeenCalledWith("[veritas-tx] wallet.signTransaction", summary, rawErr);
+
+      // logTxErrorOnce skips duplicate log for the same already-logged error object
+      logTxErrorOnce("lpAdd", rawErr);
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      // Classification remains untouched
+      expect(parseTxError(rawErr)).toBe("errors.walletSign");
     });
   });
 });

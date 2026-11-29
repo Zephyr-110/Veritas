@@ -345,6 +345,7 @@ export default function MePage() {
               (positionsQuery.error && rows.length > 0) ||
               syncMode === "stale" ||
               walletBalance.stale ||
+              Boolean(walletBalance.error && !walletBalance.data) ||
               (isSandbox && balanceStale)
           )}
           onRefresh={() => {
@@ -416,6 +417,24 @@ export default function MePage() {
           </button>
         </div>
 
+        {!isSandbox && !walletBalance.data && walletBalance.error ? (
+          <div
+            data-testid="me-balance-error"
+            className="flex flex-wrap items-center justify-between gap-2 border border-[var(--warn)]/40 bg-[var(--warn-soft)] px-3 py-2 text-xs text-[var(--warn)]"
+          >
+            <span>
+              <StableText k="me.balanceError" />
+            </span>
+            <button
+              type="button"
+              onClick={() => void walletBalance.refetch()}
+              className="link-accent font-medium underline underline-offset-2"
+            >
+              <StableText k="common.retry" />
+            </button>
+          </div>
+        ) : null}
+
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
           <div>
             <div className="text-[11px] text-zinc-500">
@@ -425,7 +444,15 @@ export default function MePage() {
               key={availableUsdt != null ? maskAmount(availableUsdt.toFixed(2), hideBalances) : "na"}
               className="pop-num num mt-0.5 text-[15px] font-medium text-white"
             >
-              {availableUsdt != null ? maskAmount(availableUsdt.toFixed(2), hideBalances) : "—"}
+              {availableUsdt != null ? (
+                maskAmount(availableUsdt.toFixed(2), hideBalances)
+              ) : walletBalance.loading ? (
+                <span className="text-xs font-normal text-zinc-400">
+                  <StableText k="common.loading" />…
+                </span>
+              ) : (
+                "—"
+              )}
             </div>
           </div>
 

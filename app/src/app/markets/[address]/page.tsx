@@ -71,8 +71,20 @@ function MarketBackLink({ address }: { address: string }) {
 export default function MarketDetailPage() {
   const params = useParams<{ address: string }>();
   const address = params.address;
-  const { market, position, positionStale, loading, refreshing, updatedAt, isStaleError, error, reload } =
-    useMarket(address);
+  const {
+    market,
+    position,
+    positionLoading,
+    positionError,
+    positionStale,
+    loading,
+    refreshing,
+    updatedAt,
+    isStaleError,
+    error,
+    reloadPosition,
+    reload,
+  } = useMarket(address);
   const { effectivePublicKey, isSandbox } = useGuestSession();
   const now = useNow(1000);
   const { quotes, ready } = useFeeds();
@@ -198,7 +210,10 @@ export default function MarketDetailPage() {
             <PositionCard
               market={market}
               position={position}
+              loading={positionLoading}
+              error={positionError}
               stale={positionStale}
+              onRetry={() => void reloadPosition?.()}
               connected={!!effectivePublicKey}
               spot={spot}
               now={now}
@@ -222,7 +237,14 @@ export default function MarketDetailPage() {
                 </Card>
               </div>
             ) : (
-              <DeskSwitcher market={market} position={position} positionStale={positionStale} />
+              <DeskSwitcher
+                market={market}
+                position={position}
+                positionLoading={positionLoading}
+                positionError={positionError}
+                positionStale={positionStale}
+                onRetryPosition={() => void reloadPosition?.()}
+              />
             )
           ) : null}
           {!live && isFinalizedStatus(market.status) && isLegacyV1 && !isBackfilledVoid && hasPosition ? (
@@ -243,7 +265,14 @@ export default function MarketDetailPage() {
           !isLegacyV1 &&
           !isBackfilledVoid &&
           !(isSandbox && position.lpShares === 0n && position.pendingYes === 0n && position.pendingNo === 0n) ? (
-            <LpDesk market={market} position={position} withdrawOnly />
+            <LpDesk
+              market={market}
+              position={position}
+              positionLoading={positionLoading}
+              positionError={positionError}
+              onRetryPosition={() => void reloadPosition?.()}
+              withdrawOnly
+            />
           ) : null}
         </aside>
       </div>
@@ -290,11 +319,17 @@ function PoolFactsCard({ market, humanThreshold, now }: { market: MarketView; hu
 function DeskSwitcher({
   market,
   position,
+  positionLoading = false,
+  positionError = false,
   positionStale = false,
+  onRetryPosition,
 }: {
   market: MarketView;
   position: UserPosition;
+  positionLoading?: boolean;
+  positionError?: boolean;
   positionStale?: boolean;
+  onRetryPosition?: () => void;
 }) {
   const [desk, setDesk] = useState<"trade" | "lp">("trade");
   return (
@@ -308,9 +343,22 @@ function DeskSwitcher({
         ]}
       />
       {desk === "trade" ? (
-        <TradeDesk market={market} position={position} positionStale={positionStale} />
+        <TradeDesk
+          market={market}
+          position={position}
+          positionLoading={positionLoading}
+          positionError={positionError}
+          positionStale={positionStale}
+          onRetryPosition={onRetryPosition}
+        />
       ) : (
-        <LpDesk market={market} position={position} />
+        <LpDesk
+          market={market}
+          position={position}
+          positionLoading={positionLoading}
+          positionError={positionError}
+          onRetryPosition={onRetryPosition}
+        />
       )}
     </div>
   );
@@ -685,14 +733,20 @@ function MyPositionStrip({
 function PositionCard({
   market,
   position,
+  loading = false,
+  error = false,
   stale = false,
+  onRetry,
   connected,
   spot,
   now,
 }: {
   market: MarketView;
   position: UserPosition;
+  loading?: boolean;
+  error?: boolean;
   stale?: boolean;
+  onRetry?: () => void;
   connected: boolean;
   spot: Spot;
   now: number;
@@ -746,6 +800,25 @@ function PositionCard({
         <p className="text-sm text-zinc-500">
           <StableText k="market.connectToSee" block />
         </p>
+      ) : loading ? (
+        <p className="text-sm text-zinc-400" data-testid="position-card-loading">
+          <StableText k="common.balanceLoading" block />
+        </p>
+      ) : error && empty ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-[var(--warn)]" data-testid="position-card-error">
+          <span>
+            <StableText k="common.balanceError" />
+          </span>
+          {onRetry ? (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="link-accent text-xs underline underline-offset-2"
+            >
+              <StableText k="common.retry" />
+            </button>
+          ) : null}
+        </div>
       ) : empty ? (
         <p className="text-sm text-zinc-500">
           <StableText k="market.noPosition" block />

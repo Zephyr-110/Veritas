@@ -7,9 +7,29 @@ import { quoteAddLiquidity, quoteWithdrawLiquidity } from "@/lib/quote";
 import { formatFixed } from "@/lib/format";
 
 const wallet = vi.hoisted(() => ({ publicKey: null as PublicKey | null }));
+const walletBalanceState = vi.hoisted(() => ({
+  data: null as { usdtAtoms: bigint; usdtDecimals: number; solLamports: number } | null,
+  loading: false,
+  error: null as unknown,
+  refetch: vi.fn(),
+}));
 
 vi.mock("@solana/wallet-adapter-react", () => ({
   useWallet: () => ({ publicKey: wallet.publicKey, connected: !!wallet.publicKey }),
+  useConnection: () => ({ connection: undefined }),
+}));
+
+vi.mock("@/hooks/use-wallet-balance", () => ({
+  useWalletBalance: () => ({
+    data: walletBalanceState.data,
+    loading: walletBalanceState.loading,
+    refreshing: false,
+    stale: false,
+    updatedAt: walletBalanceState.data ? Date.now() : null,
+    error: walletBalanceState.error,
+    isSandbox: false,
+    refetch: walletBalanceState.refetch,
+  }),
 }));
 
 vi.mock("@/hooks/use-program", () => ({
@@ -116,6 +136,10 @@ async function typeAmount(value: string) {
 
 beforeEach(() => {
   wallet.publicKey = new PublicKey(Buffer.alloc(32, 7));
+  walletBalanceState.data = null;
+  walletBalanceState.loading = false;
+  walletBalanceState.error = null;
+  walletBalanceState.refetch.mockReset();
   ixAddLiquidity.mockReset();
   ixAddLiquidity.mockResolvedValue([]);
   ixGetLiquidity.mockReset();
@@ -346,5 +370,46 @@ describe("LpDesk 报价展示与指令提交", () => {
     );
     expect(screen.getByText("Current trade fee")).toBeInTheDocument();
     expect(screen.getByText(/1\.23% \/ leg/)).toBeInTheDocument();
+  });
+
+  it("LP 面板慢网络加载与失败态不显示假 0，失败态提供重试按钮", async () => {
+    const onRetryPosition = vi.fn();
+    walletBalanceState.loading = true;
+    const { rerender } = render(
+      <LocaleProvider>
+        <LpDesk
+          market={makeMarket()}
+          position={makePosition({ collateral: 0n })}
+          positionLoading
+          onRetryPosition={onRetryPosition}
+        />
+      </LocaleProvider>
+    );
+    expect(screen.getByTestId("lp-balance-loading")).toHaveTextContent("Balance loading…");
+    expect(screen.queryByText(/Balance 0\.00 USDT/)).toBeNull();
+    expect(submitBtn()).toBeDisabled();
+    expect(submitBtn()).toHaveTextContent("Loading balance…");
+
+    walletBalanceState.loading = false;
+    walletBalanceState.error = new Error("RPC fail");
+    rerender(
+      <LocaleProvider>
+        <LpDesk
+          market={makeMarket()}
+          position={makePosition({ collateral: 0n })}
+          positionLoading={false}
+          positionError
+          onRetryPosition={onRetryPosition}
+        />
+      </LocaleProvider>
+    );
+    expect(screen.getByTestId("lp-balance-error")).toHaveTextContent("Balance unavailable");
+    expect(screen.queryByText(/Balance 0\.00 USDT/)).toBeNull();
+    expect(submitBtn()).toBeDisabled();
+    expect(submitBtn()).toHaveTextContent("Balance unavailable");
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(walletBalanceState.refetch).toHaveBeenCalledTimes(1);
+    expect(onRetryPosition).toHaveBeenCalledTimes(1);
   });
 });

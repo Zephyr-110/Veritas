@@ -1,4 +1,4 @@
-import { ConfirmedTransactionError } from "./errors";
+import { ConfirmedTransactionError, logTxError } from "./errors";
 import {
   Connection,
   PublicKey,
@@ -139,11 +139,23 @@ export async function sendIxs(
   tx.recentBlockhash = latest.blockhash;
   tx.add(...ixs);
   await simulateBeforeSign(connection, tx);
-  const signed = await wallet.signTransaction(tx);
-  const sig = await connection.sendRawTransaction(signed.serialize(), {
-    skipPreflight: false,
-    preflightCommitment: "confirmed",
-  });
+  let signed: Transaction;
+  try {
+    signed = await wallet.signTransaction(tx);
+  } catch (err) {
+    logTxError("wallet.signTransaction", err);
+    throw err;
+  }
+  let sig: string;
+  try {
+    sig = await connection.sendRawTransaction(signed.serialize(), {
+      skipPreflight: false,
+      preflightCommitment: "confirmed",
+    });
+  } catch (err) {
+    logTxError("sendRawTransaction", err);
+    throw err;
+  }
   await confirmSignatureWithPolling(connection, {
     signature: sig,
     blockhash: latest.blockhash,

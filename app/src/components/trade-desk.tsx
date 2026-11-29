@@ -42,11 +42,17 @@ function formatFeeAmount(atoms: bigint, decimals: number): string {
 export function TradeDesk({
   market,
   position,
+  positionLoading = false,
+  positionError = false,
   positionStale = false,
+  onRetryPosition,
 }: {
   market: MarketView;
   position: UserPosition;
+  positionLoading?: boolean;
+  positionError?: boolean;
   positionStale?: boolean;
+  onRetryPosition?: () => void;
 }) {
   const program = useProgram();
   const { publicKey: realPublicKey } = useWallet();
@@ -62,10 +68,14 @@ export function TradeDesk({
   const phase = marketPhase(market, now);
   const sim = !effectivePublicKey;
   const anyBusy = busy || sandboxBusy;
-  const walletMatchesMarketMint = Boolean(
-    walletBalance.data &&
-      market.collateralMint.toBase58() === settings.collateralMint.trim()
-  );
+  const matchesSettingsMint =
+    market.collateralMint.toBase58() === settings.collateralMint.trim();
+  const walletMatchesMarketMint = Boolean(walletBalance.data && matchesSettingsMint);
+  const positionLoaded = !positionLoading && !positionError;
+  const collateralReady = walletMatchesMarketMint || positionLoaded;
+  const collateralLoading =
+    !sim && !collateralReady && (positionLoading || (matchesSettingsMint && walletBalance.loading));
+  const collateralError = !sim && !collateralReady && !collateralLoading;
   const effectiveCollateral = walletMatchesMarketMint
     ? walletBalance.data!.usdtAtoms
     : position.collateral;
@@ -163,6 +173,8 @@ export function TradeDesk({
   const otherLabel = side === "yes" ? t("common.no") : t("common.yes");
 
   const sandboxSwapBlocked = isSandbox && tab === "swap";
+  const swapBalanceLoading = !sim && !sandboxSwapBlocked && positionLoading;
+  const swapBalanceError = !sim && !sandboxSwapBlocked && !positionLoading && positionError;
 
   const disabledReasonKey: { key: string; vars?: Record<string, string | number> } | null = !phase.live
     ? { key: "tradeDisable.ended" }
@@ -176,13 +188,21 @@ export function TradeDesk({
             ? { key: activeQuoteError }
             : sim
               ? null
-            : tab === "bet" && parsed.value > effectiveCollateral
-              ? { key: "tradeDisable.noCollateral", vars: { symbol: COLLATERAL_SYMBOL } }
-              : tab === "swap" && parsed.value > sellBalance
-                ? { key: "tradeDisable.noShares", vars: { side: otherLabel } }
-                : !program
-                  ? { key: "errors.badAddress" }
-                  : null;
+              : tab === "bet" && collateralLoading
+                ? { key: "tradeDisable.balanceLoading" }
+                : tab === "bet" && collateralError
+                  ? { key: "tradeDisable.balanceError" }
+                  : tab === "bet" && parsed.value > effectiveCollateral
+                    ? { key: "tradeDisable.noCollateral", vars: { symbol: COLLATERAL_SYMBOL } }
+                    : tab === "swap" && swapBalanceLoading
+                      ? { key: "tradeDisable.balanceLoading" }
+                      : tab === "swap" && swapBalanceError
+                        ? { key: "tradeDisable.balanceError" }
+                        : tab === "swap" && parsed.value > sellBalance
+                          ? { key: "tradeDisable.noShares", vars: { side: otherLabel } }
+                          : !program
+                            ? { key: "errors.badAddress" }
+                            : null;
 
   const submit = async () => {
     if (sim || sandboxSwapBlocked) {
@@ -314,29 +334,72 @@ export function TradeDesk({
             </span>
           ) : null}
           {tab === "bet" ? (
+            collateralLoading ? (
+              <span data-testid="trade-balance-loading" className="text-zinc-400">
+                <StableText k="common.balanceLoading" align="end" />
+              </span>
+            ) : collateralError ? (
+              <span
+                data-testid="trade-balance-error"
+                className="inline-flex items-center gap-2 text-[var(--warn)]"
+              >
+                <StableText k="common.balanceError" align="end" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    void walletBalance.refetch();
+                    onRetryPosition?.();
+                  }}
+                  className="link-accent underline underline-offset-2"
+                >
+                  <StableText k="common.retry" />
+                </button>
+              </span>
+            ) : (
+              <span
+                key={maskAmount(
+                  formatFixed(effectiveCollateral, effectiveCollateralDecimals, 2),
+                  hideBalances,
+                  COLLATERAL_SYMBOL
+                )}
+                className="pop-num num inline-flex flex-wrap items-center justify-end gap-x-2"
+              >
+                <StableText
+                  k={isSandbox ? "common.testBalance" : "common.balance"}
+                  vars={{
+                    amount: maskAmount(
+                      formatFixed(effectiveCollateral, effectiveCollateralDecimals, 2),
+                      hideBalances,
+                      COLLATERAL_SYMBOL
+                    ),
+                  }}
+                  align="end"
+                />
+                {!isSandbox && walletBalance.data ? (
+                  <span className="text-zinc-400">
+                    · {maskAmount((walletBalance.data.solLamports / 1e9).toFixed(4), hideBalances, "SOL")}
+                  </span>
+                ) : null}
+              </span>
+            )
+          ) : swapBalanceLoading ? (
+            <span data-testid="trade-balance-loading" className="text-zinc-400">
+              <StableText k="common.balanceLoading" align="end" />
+            </span>
+          ) : swapBalanceError ? (
             <span
-              key={maskAmount(
-                formatFixed(effectiveCollateral, effectiveCollateralDecimals, 2),
-                hideBalances,
-                COLLATERAL_SYMBOL
-              )}
-              className="pop-num num inline-flex flex-wrap items-center justify-end gap-x-2"
+              data-testid="trade-balance-error"
+              className="inline-flex items-center gap-2 text-[var(--warn)]"
             >
-              <StableText
-                k={isSandbox ? "common.testBalance" : "common.balance"}
-                vars={{
-                  amount: maskAmount(
-                    formatFixed(effectiveCollateral, effectiveCollateralDecimals, 2),
-                    hideBalances,
-                    COLLATERAL_SYMBOL
-                  ),
-                }}
-                align="end"
-              />
-              {!isSandbox && walletBalance.data ? (
-                <span className="text-zinc-400">
-                  · {maskAmount((walletBalance.data.solLamports / 1e9).toFixed(4), hideBalances, "SOL")}
-                </span>
+              <StableText k="common.balanceError" align="end" />
+              {onRetryPosition ? (
+                <button
+                  type="button"
+                  onClick={() => onRetryPosition()}
+                  className="link-accent underline underline-offset-2"
+                >
+                  <StableText k="common.retry" />
+                </button>
               ) : null}
             </span>
           ) : (
@@ -368,7 +431,7 @@ export function TradeDesk({
           </button>
         </div>
       )}
-      {!sim && tab === "bet" && effectiveCollateral === 0n ? (
+      {!sim && tab === "bet" && collateralReady && effectiveCollateral === 0n ? (
         <div className="-mt-2 flex justify-end">
           {isSandbox ? (
             <Button
@@ -401,7 +464,11 @@ export function TradeDesk({
         {sim || sandboxSwapBlocked ? null : (
           <button
             type="button"
-            className="border border-[var(--hair)] px-3 py-1 text-xs text-zinc-400 transition hover:border-[var(--line)] hover:text-white active:scale-95"
+            disabled={
+              (tab === "bet" && !collateralReady) ||
+              (tab === "swap" && (swapBalanceLoading || swapBalanceError))
+            }
+            className="border border-[var(--hair)] px-3 py-1 text-xs text-zinc-400 transition hover:border-[var(--line)] hover:text-white active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
             onClick={() =>
               setAmount(
                 toUi(

@@ -11,6 +11,9 @@ import { formatFixed } from "@/lib/format";
 const wallet = vi.hoisted(() => ({ publicKey: null as PublicKey | null }));
 const walletBalanceState = vi.hoisted(() => ({
   data: null as { usdtAtoms: bigint; usdtDecimals: number; solLamports: number } | null,
+  loading: false,
+  error: null as unknown,
+  refetch: vi.fn(),
 }));
 
 vi.mock("@solana/wallet-adapter-react", () => ({
@@ -21,13 +24,13 @@ vi.mock("@solana/wallet-adapter-react", () => ({
 vi.mock("@/hooks/use-wallet-balance", () => ({
   useWalletBalance: () => ({
     data: walletBalanceState.data,
-    loading: false,
+    loading: walletBalanceState.loading,
     refreshing: false,
     stale: false,
     updatedAt: walletBalanceState.data ? Date.now() : null,
-    error: null,
+    error: walletBalanceState.error,
     isSandbox: false,
-    refetch: vi.fn(),
+    refetch: walletBalanceState.refetch,
   }),
 }));
 
@@ -144,6 +147,9 @@ async function typeAmount(value: string) {
 beforeEach(() => {
   wallet.publicKey = new PublicKey(Buffer.alloc(32, 7));
   walletBalanceState.data = null;
+  walletBalanceState.loading = false;
+  walletBalanceState.error = null;
+  walletBalanceState.refetch.mockReset();
   ixBet.mockReset();
   ixBet.mockResolvedValue([]);
   ixSwap.mockReset();
@@ -587,5 +593,78 @@ describe("TradeDesk 手续费估算与余额口径", () => {
     renderDesk(otherMintMarket, makePosition({ collateral: 0n }));
     expect(screen.getByText("Balance 0.00 USDT")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "faucet" })).toBeInTheDocument();
+  });
+
+  it("慢网络加载与失败态：不显示假 0、不显示领币按钮、不提示余额不足，失败态提供重试", async () => {
+    const market = makeMarket({
+      collateralMint: new PublicKey(DEFAULT_COLLATERAL_MINT),
+    });
+    const onRetryPosition = vi.fn();
+
+    // 1. Loading state: both walletBalance and position are pending
+    walletBalanceState.data = null;
+    walletBalanceState.loading = true;
+    walletBalanceState.error = null;
+    const { rerender } = render(
+      <LocaleProvider>
+        <TradeDesk
+          market={market}
+          position={makePosition({ collateral: 0n })}
+          positionLoading
+          onRetryPosition={onRetryPosition}
+        />
+      </LocaleProvider>
+    );
+    expect(screen.getByTestId("trade-balance-loading")).toHaveTextContent("Balance loading…");
+    expect(screen.queryByText(/Balance 0\.00 USDT/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "faucet" })).toBeNull();
+    expect(submitBtn()).toBeDisabled();
+    expect(submitBtn()).toHaveTextContent("Loading balance…");
+    expect(screen.getByRole("button", { name: "Max" })).toBeDisabled();
+
+    // 2. Error state: both walletBalance and position failed
+    walletBalanceState.loading = false;
+    walletBalanceState.error = new Error("RPC timeout");
+    rerender(
+      <LocaleProvider>
+        <TradeDesk
+          market={market}
+          position={makePosition({ collateral: 0n })}
+          positionLoading={false}
+          positionError
+          onRetryPosition={onRetryPosition}
+        />
+      </LocaleProvider>
+    );
+    expect(screen.getByTestId("trade-balance-error")).toHaveTextContent("Balance unavailable");
+    expect(screen.queryByText(/Balance 0\.00 USDT/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "faucet" })).toBeNull();
+    expect(submitBtn()).toBeDisabled();
+    expect(submitBtn()).toHaveTextContent("Balance unavailable");
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(walletBalanceState.refetch).toHaveBeenCalledTimes(1);
+    expect(onRetryPosition).toHaveBeenCalledTimes(1);
+
+    // 3. Recovery: walletBalance arrives while position is still loading -> unlocks immediately with real balance
+    walletBalanceState.data = {
+      usdtAtoms: 589_959_460_000n,
+      usdtDecimals: 6,
+      solLamports: 5_690_580_000,
+    };
+    walletBalanceState.error = null;
+    rerender(
+      <LocaleProvider>
+        <TradeDesk
+          market={market}
+          position={makePosition({ collateral: 0n })}
+          positionLoading
+          onRetryPosition={onRetryPosition}
+        />
+      </LocaleProvider>
+    );
+    expect(screen.getByText("Balance 589959.46 USDT")).toBeInTheDocument();
+    expect(submitBtn()).toBeEnabled();
+    expect(submitBtn()).toHaveTextContent("Buy YES");
   });
 });

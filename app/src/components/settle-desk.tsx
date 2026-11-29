@@ -27,7 +27,7 @@ import {
   type MarketView,
   type UserPosition,
 } from "@/lib/markets";
-import { parseTxError, isSubmissionRejection } from "@/lib/errors";
+import { logTxErrorOnce, parseTxError, isSubmissionRejection } from "@/lib/errors";
 import { type StraddlingReports, findStraddlingReports, resolveMarketWithChainlink } from "@/lib/resolve";
 import { useProgram } from "@/hooks/use-program";
 import { useNow } from "@/hooks/use-now";
@@ -379,6 +379,7 @@ function ResolveButton({ market, disabled }: { market: MarketView; disabled: boo
       push("ok", label, link ? t("tx.view") : t("tx.confirmed"), link ?? undefined, toastMeta);
       bump();
     } catch (err) {
+      logTxErrorOnce("resolve", err);
       const rejected = isSubmissionRejection(err);
       push(
         rejected ? "err" : "info",

@@ -178,6 +178,16 @@ export function useMarket(address: string | null) {
     return queried ?? EMPTY_POSITION;
   }, [balance, balanceUpdatedAt, matchesSandboxMint, positionQuery.data, positionQuery.dataUpdatedAt, publicKey]);
 
+  const positionLoading = Boolean(
+    publicKey &&
+      !positionQuery.data &&
+      positionQuery.isPending &&
+      !(matchesSandboxMint && balance)
+  );
+  const positionError = Boolean(
+    publicKey && positionQuery.isError && !positionQuery.data
+  );
+
   const positionStale = Boolean(
     publicKey &&
       ((positionQuery.isError && Boolean(positionQuery.data)) ||
@@ -203,6 +213,8 @@ export function useMarket(address: string | null) {
   return {
     market,
     position,
+    positionLoading,
+    positionError,
     positionStale,
     syncMode,
     loading: program && address ? marketQuery.isPending : false,
@@ -213,8 +225,13 @@ export function useMarket(address: string | null) {
           (publicKey && positionQuery.isFetching && !positionQuery.isPending))
     ),
     updatedAt,
-    isStaleError: Boolean((marketQuery.error && marketQuery.data) || positionStale),
+    isStaleError: Boolean((marketQuery.error && marketQuery.data) || positionStale || positionError),
     error: errorCode,
+    reloadPosition: async () => {
+      if (walletRef.current) {
+        await positionQuery.refetch();
+      }
+    },
     reload: async () => {
       await marketQuery.refetch();
       if (walletRef.current) {

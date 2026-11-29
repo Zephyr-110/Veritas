@@ -126,6 +126,87 @@ export function parseTxError(err: unknown): string {
   return "errors.txFailed";
 }
 
+export type RawTxErrorSummary = {
+  name: string;
+  message: string;
+  classifiedAs: string;
+  logs?: string[];
+  cause?: { name: string; message: string };
+};
+
+const loggedTxErrors = new WeakSet<object>();
+
+export function describeRawTxError(err: unknown): RawTxErrorSummary {
+  const anyErr =
+    err && typeof err === "object"
+      ? (err as {
+          name?: unknown;
+          message?: unknown;
+          logs?: unknown;
+          transactionLogs?: unknown;
+          error?: unknown;
+          cause?: unknown;
+        })
+      : null;
+  const name =
+    anyErr && typeof anyErr.name === "string" && anyErr.name
+      ? anyErr.name
+      : err instanceof Error
+        ? err.name
+        : typeof err;
+  const message =
+    anyErr && typeof anyErr.message === "string" ? anyErr.message : String(err ?? "");
+  const rawLogs = Array.isArray(anyErr?.logs)
+    ? anyErr.logs.map(String)
+    : Array.isArray(anyErr?.transactionLogs)
+      ? anyErr.transactionLogs.map(String)
+      : undefined;
+  const nested =
+    anyErr?.error && anyErr.error !== err
+      ? anyErr.error
+      : anyErr?.cause && anyErr.cause !== err
+        ? anyErr.cause
+        : undefined;
+  const nestedObj =
+    nested && typeof nested === "object"
+      ? (nested as { name?: unknown; message?: unknown })
+      : null;
+  const cause =
+    nested !== undefined
+      ? {
+          name:
+            nestedObj && typeof nestedObj.name === "string" && nestedObj.name
+              ? nestedObj.name
+              : typeof nested,
+          message:
+            nestedObj && typeof nestedObj.message === "string"
+              ? nestedObj.message
+              : String(nested),
+        }
+      : undefined;
+  return {
+    name,
+    message,
+    classifiedAs: parseTxError(err),
+    ...(rawLogs ? { logs: rawLogs } : {}),
+    ...(cause ? { cause } : {}),
+  };
+}
+
+export function logTxError(context: string, err: unknown): void {
+  if (err && typeof err === "object") {
+    loggedTxErrors.add(err);
+  }
+  console.error(`[veritas-tx] ${context}`, describeRawTxError(err), err);
+}
+
+export function logTxErrorOnce(context: string, err: unknown): void {
+  if (err && typeof err === "object" && loggedTxErrors.has(err)) {
+    return;
+  }
+  logTxError(context, err);
+}
+
 export function localizeError(raw: string | null | undefined): string {
   if (!raw) return t("errors.txFailed");
   if (hasKey(raw)) return t(raw);
