@@ -19,7 +19,9 @@ vi.mock("@solana/wallet-adapter-react-ui", () => ({
   WalletModalProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
 
-const { Providers, useRefresh, useToasts, MAX_ERR_TOAST_MS } = await import("@/components/providers");
+import { STORAGE_KEY } from "@/lib/constants";
+const { Providers, LEGACY_DEFAULT_RPC, loadSettings, useRefresh, useToasts, MAX_ERR_TOAST_MS } =
+  await import("@/components/providers");
 
 afterEach(() => {
   cleanup();
@@ -211,5 +213,59 @@ describe("Toast lifecycle for market-bound errors", () => {
     });
     expect(screen.queryByText("Other market failed")).toBeNull();
     vi.useRealTimers();
+  });
+});
+
+describe("Settings legacy default RPC migration", () => {
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("uses build DEFAULT_RPC for fresh visitors without stored settings", () => {
+    window.localStorage.clear();
+    const buildRpc = "https://devnet-relay.veritas.example";
+    const loaded = loadSettings(buildRpc);
+    expect(loaded.rpcUrl).toBe(buildRpc);
+  });
+
+  it("migrates stored legacy default RPC (https://api.devnet.solana.com) to current build DEFAULT_RPC and persists", () => {
+    const buildRpc = "https://devnet-relay.veritas.example";
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        rpcUrl: LEGACY_DEFAULT_RPC,
+        cluster: "devnet",
+      })
+    );
+    const loaded = loadSettings(buildRpc);
+    expect(loaded.rpcUrl).toBe(buildRpc);
+    const persisted = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || "{}") as {
+      rpcUrl?: string;
+    };
+    expect(persisted.rpcUrl).toBe(buildRpc);
+
+    // Trailing slash variant is also migrated
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        rpcUrl: `${LEGACY_DEFAULT_RPC}/`,
+        cluster: "devnet",
+      })
+    );
+    expect(loadSettings(buildRpc).rpcUrl).toBe(buildRpc);
+  });
+
+  it("preserves custom user-configured RPC URLs untouched", () => {
+    const buildRpc = "https://devnet-relay.veritas.example";
+    const customRpc = "https://my-private-helius.example/?api-key=secret";
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        rpcUrl: customRpc,
+        cluster: "devnet",
+      })
+    );
+    const loaded = loadSettings(buildRpc);
+    expect(loaded.rpcUrl).toBe(customRpc);
   });
 });

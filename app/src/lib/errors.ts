@@ -7,6 +7,10 @@ export class ConfirmedTransactionError extends Error {
   }
 }
 
+export function isBlockhashExpiredError(err: unknown): boolean {
+  return parseTxError(err) === "errors.blockhash";
+}
+
 export function isSubmissionRejection(err: unknown) {
   return err instanceof ConfirmedTransactionError || err instanceof SendTransactionError;
 }
@@ -113,7 +117,9 @@ export function parseTxError(err: unknown): string {
   if (/insufficient funds/i.test(text)) return "errors.insufficient";
   if (/Account does not exist|could not find account/i.test(text)) return "errors.accountMissing";
   if (/Invalid public key|Non-base58|Invalid address/i.test(text)) return "errors.badAddress";
-  if (/Blockhash not found/i.test(text)) return "errors.blockhash";
+  if (/Blockhash not found|TransactionExpiredBlockheightExceededError|block height exceeded/i.test(text)) {
+    return "errors.blockhash";
+  }
   if (/User rejected|rejected the request/i.test(text)) return "errors.rejected";
   if (/401|403|api[- ]?key|forbidden|unauthorized/i.test(text)) return "errors.rpcAuth";
   if (/429|rate limit|too many requests/i.test(text)) return "errors.rpcRate";

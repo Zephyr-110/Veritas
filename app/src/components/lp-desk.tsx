@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useWallet } from "@solana/wallet-adapter-react";
 import { COLLATERAL_SYMBOL } from "@/lib/constants";
 import { formatFixed, fromUi, toUi } from "@/lib/format";
@@ -11,6 +11,7 @@ import { useProgram } from "@/hooks/use-program";
 import { useNow } from "@/hooks/use-now";
 import { useWalletBalance } from "@/hooks/use-wallet-balance";
 import { useSettings } from "@/components/providers";
+import { POST_TX_SYNC_TIMEOUT_MS } from "./settle-desk";
 import { Button, Card, Chip, PopNum, SegTabs, StableText, TextInput, openWalletModal, useTx } from "./ui";
 import { useT } from "@/i18n/provider";
 import { useGuestSession } from "./guest-session";
@@ -61,6 +62,27 @@ export function LpDesk({
   const activeTab = onlyWithdraw ? "withdraw" : tab;
   const [amount, setAmount] = useState("2");
   const [withdrawn, setWithdrawn] = useState(false);
+  const [withdrawLock, setWithdrawLock] = useState<{ prevShares: bigint; timedOut: boolean } | null>(null);
+  const marketAddr = market.address.toBase58();
+  const walletAddr = publicKey?.toBase58() ?? "";
+
+  useEffect(() => {
+    setWithdrawLock(null);
+  }, [marketAddr, walletAddr]);
+
+  useEffect(() => {
+    if (withdrawLock && position.lpShares < withdrawLock.prevShares) {
+      setWithdrawLock(null);
+    }
+  }, [position.lpShares, withdrawLock]);
+
+  useEffect(() => {
+    if (!withdrawLock || withdrawLock.timedOut) return;
+    const timer = window.setTimeout(() => {
+      setWithdrawLock((prev) => (prev ? { ...prev, timedOut: true } : prev));
+    }, POST_TX_SYNC_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [withdrawLock]);
 
   const parsed = useMemo(() => {
     try {
@@ -153,12 +175,17 @@ export function LpDesk({
         action: "lpAdd",
       });
     } else {
+      if (withdrawLock) return;
+      const prevShares = position.lpShares;
       const sig = await run(
         t("tx.withdrawPool"),
         () => ixGetLiquidity(program, market, publicKey, parsed.value),
         { marketAddress, action: "lpWithdraw" }
       );
-      if (sig) setWithdrawn(true);
+      if (sig) {
+        setWithdrawn(true);
+        setWithdrawLock({ prevShares, timedOut: false });
+      }
     }
   };
 
@@ -287,10 +314,17 @@ export function LpDesk({
         <Button
           type="button"
           busy={busy}
-          disabled={busy || (isSandbox && locked) || !!disabledReasonKey}
+          disabled={
+            busy ||
+            (activeTab === "withdraw" && Boolean(withdrawLock)) ||
+            (isSandbox && locked) ||
+            !!disabledReasonKey
+          }
           onClick={() => void submit()}
         >
-          {disabledReasonKey ? (
+          {activeTab === "withdraw" && withdrawLock ? (
+            <StableText k="settle.syncingBalance" align="center" />
+          ) : disabledReasonKey ? (
             <StableText k={disabledReasonKey.key} vars={disabledReasonKey.vars} align="center" />
           ) : isSandbox ? (
             <StableText k={activeTab === "add" ? "lp.sandboxAddSubmit" : "lp.sandboxWithdrawSubmit"} align="center" />
@@ -300,6 +334,27 @@ export function LpDesk({
             <StableText k={activeTab === "add" ? "lp.addSubmit" : "lp.withdrawSubmit"} align="center" />
           )}
         </Button>
+        {activeTab === "withdraw" && withdrawLock?.timedOut ? (
+          <div
+            data-testid="lp-withdraw-sync-stale"
+            className="flex flex-wrap items-center justify-between gap-2 border border-[var(--warn)]/40 bg-[var(--warn-soft)] px-3 py-2 text-xs text-[var(--warn)]"
+          >
+            <span>
+              <StableText k="settle.syncStaleHint" />
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setWithdrawLock((prev) => (prev ? { ...prev, timedOut: false } : prev));
+                onRetryPosition?.();
+                void walletBalance.refetch();
+              }}
+              className="link-accent font-medium underline underline-offset-2"
+            >
+              <StableText k="settle.syncRefreshAction" />
+            </button>
+          </div>
+        ) : null}
         {isSandbox ? (
           <p className="text-xs leading-5 text-zinc-400">
             <StableText k="lp.sandboxNote" block />

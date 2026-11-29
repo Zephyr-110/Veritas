@@ -483,7 +483,10 @@
     "sandboxPollingTitle": "Awaiting on-chain settlement",
     "reportPending": "Waiting for the first verified report after expiry.",
     "sandboxPollingBody": "Market expired — polling on-chain settlement every 4s. The Redeem button will light up right here automatically.",
-    "sandboxManualResolve": "Submit settlement now"
+    "sandboxManualResolve": "Submit settlement now",
+    "syncingBalance": "Syncing balance…",
+    "syncStaleHint": "Transaction confirmed, but RPC balance has not updated yet.",
+    "syncRefreshAction": "Refresh balance"
   },
   "tx": {
     "view": "View transaction",
@@ -695,6 +698,8 @@
     "noSol": "Not enough SOL for account rent or fees (creating a market needs ~0.02 SOL). Claim Devnet SOL first.",
     "insufficient": "Insufficient balance. Fund the wallet.",
     "blockhash": "Blockhash expired. Retry.",
+    "blockhashRetrying": "Blockhash expired — rebuilding transaction with a fresh blockhash. Please confirm signing once more.",
+    "blockhashRetryingSandbox": "Blockhash expired — retrying automatically with a fresh blockhash…",
     "rejected": "Signature rejected in the wallet.",
     "walletSign": "Wallet signing failed. The raw error has been logged to the browser console — please try again.",
     "rpc": "RPC unreachable. Check Settings.",

@@ -412,4 +412,52 @@ describe("LpDesk 报价展示与指令提交", () => {
     expect(walletBalanceState.refetch).toHaveBeenCalledTimes(1);
     expect(onRetryPosition).toHaveBeenCalledTimes(1);
   });
+
+  it("问题一：撤出流动性成功后按钮立即禁用并显示同步中，份额未降前不重新点亮，份额下降后解锁", async () => {
+    run.mockImplementationOnce(async (_label: string, build: () => Promise<unknown>) => {
+      await build();
+      return "sig-lp-wd-ok";
+    });
+    const resolvedMarket = makeMarket({ status: "resolved", winner: "yes" });
+    const { rerender } = render(
+      <LocaleProvider>
+        <LpDesk
+          market={resolvedMarket}
+          position={makePosition({ lpShares: 5_000_000n })}
+          withdrawOnly
+        />
+      </LocaleProvider>
+    );
+
+    const btn = screen.getByRole("button", { name: "Withdraw liquidity" });
+    expect(btn).toBeEnabled();
+    await userEvent.click(btn);
+
+    expect(await screen.findByRole("button", { name: "Syncing balance…" })).toBeDisabled();
+    expect(ixGetLiquidity).toHaveBeenCalledTimes(1);
+
+    // Stale RPC returns old 5_000_000n shares -> stays disabled
+    rerender(
+      <LocaleProvider>
+        <LpDesk
+          market={resolvedMarket}
+          position={makePosition({ lpShares: 5_000_000n })}
+          withdrawOnly
+        />
+      </LocaleProvider>
+    );
+    expect(screen.getByRole("button", { name: "Syncing balance…" })).toBeDisabled();
+
+    // Once shares drop to 3_000_000n -> unlocks
+    rerender(
+      <LocaleProvider>
+        <LpDesk
+          market={resolvedMarket}
+          position={makePosition({ lpShares: 3_000_000n })}
+          withdrawOnly
+        />
+      </LocaleProvider>
+    );
+    expect(screen.getByRole("button", { name: "Withdraw liquidity" })).toBeEnabled();
+  });
 });

@@ -75,6 +75,7 @@ export default function MarketDetailPage() {
     market,
     position,
     positionLoading,
+    positionFetching,
     positionError,
     positionStale,
     loading,
@@ -259,7 +260,12 @@ export default function MarketDetailPage() {
               </Card>
             </div>
           ) : null}
-          <SettleDesk market={market} position={position} />
+          <SettleDesk
+            market={market}
+            position={position}
+            positionFetching={positionFetching}
+            onRefreshPosition={() => void reloadPosition?.()}
+          />
           {!live &&
           isFinalizedStatus(market.status) &&
           !isLegacyV1 &&

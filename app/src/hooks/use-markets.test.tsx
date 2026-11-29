@@ -10,6 +10,7 @@ import type { SerializedMarket, WalletPositionItemDto } from "@/lib/market-dto";
 import type { MarketView } from "@/lib/markets";
 import {
   markTxRefresh,
+  resetTxRefreshStateForTests,
   useMarketsInfinite,
   useMarketsPage,
   useVisibleVaults,
@@ -86,6 +87,7 @@ function makeDto(i: number): SerializedMarket {
 }
 
 afterEach(() => {
+  resetTxRefreshStateForTests();
   vi.unstubAllGlobals();
 });
 
@@ -360,6 +362,129 @@ describe("use-markets hooks", () => {
       await result.current.reload(true);
     });
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("refresh=1"))).toBe(true);
+    client.clear();
+  });
+
+  it("问题二：详情页交易在 /me 未挂载时触发 markTxRefresh 后，新挂载 useWalletPositionsGrouped 首次即带 refresh=1 且同步完成前 awaitingPostTxSync=true 不闪现旧 2 条待领取", async () => {
+    const claimA: WalletPositionItemDto = {
+      market: makeDto(10),
+      yes: "99000000",
+      no: "0",
+      lpShares: "0",
+      pendingYes: "0",
+      pendingNo: "0",
+      claimableAmount: "99000000",
+      canClaim: true,
+      collateral: "25000000",
+      updatedAt: 1_800_000_000,
+    };
+    const claimB: WalletPositionItemDto = {
+      market: makeDto(11),
+      yes: "5000000",
+      no: "0",
+      lpShares: "0",
+      pendingYes: "0",
+      pendingNo: "0",
+      claimableAmount: "5000000",
+      canClaim: true,
+      collateral: "25000000",
+      updatedAt: 1_800_000_000,
+    };
+    const makeGroupedPayload = (claimables: WalletPositionItemDto[]) => ({
+      groups: {
+        open: { items: [], total: 0, page: 1, pageSize: 10, totalPages: 0, hasMore: false },
+        claimable: {
+          items: claimables,
+          total: claimables.length,
+          page: 1,
+          pageSize: 10,
+          totalPages: claimables.length > 0 ? 1 : 0,
+          hasMore: false,
+        },
+        settled: { items: [], total: 0, page: 1, pageSize: 10, totalPages: 0, hasMore: false },
+        lpPending: { items: [], total: 0, page: 1, pageSize: 10, totalPages: 0, hasMore: false },
+      },
+      summary: {
+        totalMarkets: claimables.length,
+        sumYes: 0,
+        sumNo: 0,
+        sumPending: 0,
+        sumOpenEst: 0,
+        claimCount: claimables.length,
+        claimTotal: claimables.length === 2 ? 104 : 5,
+        lpUnclaimed: false,
+      },
+      total: claimables.length,
+      syncedAt: 1_800_000_000,
+      source: "sqlite",
+    });
+
+    let resolvePostTx!: (res: { ok: boolean; json: () => Promise<unknown> }) => void;
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => makeGroupedPayload([claimA, claimB]),
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePostTx = resolve;
+          })
+      )
+      .mockResolvedValue({
+        ok: true,
+        json: async () => makeGroupedPayload([claimB]),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const wallet = Keypair.generate().publicKey.toBase58();
+
+    // 1. Earlier /me visit caches 2 claimables, then user navigates away (unmount)
+    const firstVisit = renderHook(
+      () => useWalletPositionsGrouped({ wallet, programId: DEFAULT_PROGRAM_ID }),
+      { wrapper }
+    );
+    await waitFor(() => expect(firstVisit.result.current.groups.claimable.total).toBe(2));
+    expect(firstVisit.result.current.awaitingPostTxSync).toBe(false);
+    firstVisit.unmount();
+
+    // 2. While /me is unmounted, user claims 99 USDT + bets on /markets/[address] -> markTxRefresh(true)
+    markTxRefresh(true);
+
+    // 3. User navigates back to /me -> first fetch MUST include refresh=1, and awaitingPostTxSync=true hides stale 2-item cache
+    const secondVisit = renderHook(
+      () => useWalletPositionsGrouped({ wallet, programId: DEFAULT_PROGRAM_ID }),
+      { wrapper }
+    );
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(String(fetchMock.mock.calls[1][0])).toContain("refresh=1");
+    expect(secondVisit.result.current.awaitingPostTxSync).toBe(true);
+
+    // 4. Post-tx refresh=1 resolves with true 1 claimable -> awaitingPostTxSync flips false, total is 1
+    await act(async () => {
+      resolvePostTx({
+        ok: true,
+        json: async () => makeGroupedPayload([claimB]),
+      });
+    });
+    await waitFor(() => expect(secondVisit.result.current.awaitingPostTxSync).toBe(false));
+    expect(secondVisit.result.current.groups.claimable.total).toBe(1);
+
+    // 5. Delayed follow-up timer markTxRefresh(false) while mounted sends refresh=1 WITHOUT flashing awaitingPostTxSync
+    await act(async () => {
+      markTxRefresh(false);
+      await client.invalidateQueries({ queryKey: ["positions"], refetchType: "active" });
+    });
+    expect(secondVisit.result.current.awaitingPostTxSync).toBe(false);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(String(fetchMock.mock.calls[2][0])).toContain("refresh=1");
+
+    secondVisit.unmount();
     client.clear();
   });
 });

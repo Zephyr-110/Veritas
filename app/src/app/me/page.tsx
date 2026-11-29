@@ -378,7 +378,7 @@ export default function MePage() {
       />
     );
   }
-  if (busy && !hasAnyPosition) {
+  if ((busy && !hasAnyPosition) || positionsQuery.awaitingPostTxSync) {
     return <MeSkeleton />;
   }
 

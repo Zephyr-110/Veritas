@@ -24,9 +24,20 @@ import { useProgram } from "./use-program";
 const EMPTY_MARKETS: MarketView[] = [];
 const EMPTY_POSITIONS: Array<{ market: MarketView; position: UserPosition }> = [];
 let txRefreshEpoch = 0;
+let txConfirmedEpoch = 0;
+const consumedTxRefreshEpoch = new Map<string, number>();
 
-export function markTxRefresh() {
+export function markTxRefresh(isTxConfirmation = true) {
   txRefreshEpoch += 1;
+  if (isTxConfirmation) {
+    txConfirmedEpoch = txRefreshEpoch;
+  }
+}
+
+export function resetTxRefreshStateForTests() {
+  txRefreshEpoch = 0;
+  txConfirmedEpoch = 0;
+  consumedTxRefreshEpoch.clear();
 }
 const EMPTY_SUMMARY: WalletPositionsSummaryDto = {
   totalMarkets: 0,
@@ -251,7 +262,7 @@ export function useWalletPositionsPage({
 }) {
   const queryClient = useQueryClient();
   const forceRefreshRef = useRef(false);
-  const lastSeenEpochRef = useRef(txRefreshEpoch);
+  const syncScopeKey = `${programId}:${wallet}`;
   const key = useMemo(
     () => ["positions", "page", programId, wallet, pageSize] as const,
     [programId, wallet, pageSize]
@@ -261,11 +272,12 @@ export function useWalletPositionsPage({
     queryKey: key,
     initialPageParam: 1,
     queryFn: async ({ pageParam }): Promise<DeserializedPositionsPage> => {
-      const hasTxRefresh = lastSeenEpochRef.current < txRefreshEpoch;
+      const targetEpoch = txRefreshEpoch;
+      const consumedEpoch = consumedTxRefreshEpoch.get(syncScopeKey) ?? 0;
+      const hasTxRefresh = consumedEpoch < targetEpoch;
       const refresh = pageParam === 1 && (forceRefreshRef.current || hasTxRefresh);
       if (refresh) {
         forceRefreshRef.current = false;
-        lastSeenEpochRef.current = txRefreshEpoch;
       }
       const params = new URLSearchParams({
         wallet,
@@ -279,6 +291,12 @@ export function useWalletPositionsPage({
         throw new Error(`HTTP ${res.status}`);
       }
       const json = (await res.json()) as WalletPositionsPageResponse;
+      if (refresh && targetEpoch > 0) {
+        consumedTxRefreshEpoch.set(
+          syncScopeKey,
+          Math.max(consumedTxRefreshEpoch.get(syncScopeKey) ?? 0, targetEpoch)
+        );
+      }
       return {
         rows: json.items.map(deserializePositionItem),
         summary: json.summary,
@@ -386,7 +404,7 @@ export function useWalletPositionsGrouped({
 }) {
   const queryClient = useQueryClient();
   const forceRefreshRef = useRef(false);
-  const lastSeenEpochRef = useRef(txRefreshEpoch);
+  const syncScopeKey = `${programId}:${wallet}`;
   const basePrefix = useMemo(
     () => ["positions", "grouped", programId, wallet, pageSize] as const,
     [programId, wallet, pageSize]
@@ -406,11 +424,12 @@ export function useWalletPositionsGrouped({
   const query = useQuery<DeserializedGroupedPositions>({
     queryKey: key,
     queryFn: async (): Promise<DeserializedGroupedPositions> => {
-      const hasTxRefresh = lastSeenEpochRef.current < txRefreshEpoch;
+      const targetEpoch = txRefreshEpoch;
+      const consumedEpoch = consumedTxRefreshEpoch.get(syncScopeKey) ?? 0;
+      const hasTxRefresh = consumedEpoch < targetEpoch;
       const refresh = forceRefreshRef.current || hasTxRefresh;
-      if (refresh) {
+      if (forceRefreshRef.current) {
         forceRefreshRef.current = false;
-        lastSeenEpochRef.current = txRefreshEpoch;
       }
       const params = new URLSearchParams({
         wallet,
@@ -428,6 +447,12 @@ export function useWalletPositionsGrouped({
         throw new Error(`HTTP ${res.status}`);
       }
       const json = (await res.json()) as WalletPositionsGroupedResponse;
+      if (refresh && targetEpoch > 0) {
+        consumedTxRefreshEpoch.set(
+          syncScopeKey,
+          Math.max(consumedTxRefreshEpoch.get(syncScopeKey) ?? 0, targetEpoch)
+        );
+      }
       const deserializeGroup = (
         g: WalletPositionsGroupedResponse["groups"][PositionGroupKey]
       ): DeserializedPositionGroupPage => ({
@@ -454,6 +479,26 @@ export function useWalletPositionsGrouped({
     enabled: Boolean(wallet && programId && enabled),
     staleTime: 15_000,
   });
+
+  const isEnabled = Boolean(wallet && programId && enabled);
+  const consumedEpoch = isEnabled ? (consumedTxRefreshEpoch.get(syncScopeKey) ?? 0) : 0;
+  const hasUnconsumedTxRefresh = isEnabled && consumedEpoch < txRefreshEpoch;
+  const awaitingPostTxSync = isEnabled && consumedEpoch < txConfirmedEpoch && !query.error;
+
+  const refetchRef = useRef(query.refetch);
+  refetchRef.current = query.refetch;
+  const triggeredEpochRef = useRef(0);
+  useEffect(() => {
+    if (
+      hasUnconsumedTxRefresh &&
+      !query.isFetching &&
+      !query.error &&
+      triggeredEpochRef.current < txRefreshEpoch
+    ) {
+      triggeredEpochRef.current = txRefreshEpoch;
+      void refetchRef.current();
+    }
+  }, [hasUnconsumedTxRefresh, query.error, query.isFetching, syncScopeKey]);
 
   const groups = query.data?.groups ?? EMPTY_GROUPS;
   const allRows = useMemo(() => {
@@ -482,8 +527,6 @@ export function useWalletPositionsGrouped({
     [basePrefix, query, queryClient]
   );
 
-  const isEnabled = Boolean(wallet && programId && enabled);
-
   return {
     groups,
     allRows,
@@ -491,6 +534,7 @@ export function useWalletPositionsGrouped({
     total: query.data?.total ?? 0,
     syncedAt: query.data?.syncedAt ?? null,
     loading: isEnabled ? query.isPending : false,
+    awaitingPostTxSync,
     refreshing: isEnabled && query.isFetching && !query.isPending,
     updatedAt: query.data?.syncedAt ? query.data.syncedAt * 1000 : query.dataUpdatedAt || null,
     isStaleError: Boolean(query.error && query.data),

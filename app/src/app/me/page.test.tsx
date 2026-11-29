@@ -26,6 +26,7 @@ type PositionRow = { market: MarketView; position: UserPosition };
 
 const positionState = vi.hoisted(() => ({
   rows: [] as PositionRow[],
+  awaitingPostTxSync: false,
 }));
 
 const fetchRedemptions = vi.hoisted(() => vi.fn());
@@ -185,6 +186,7 @@ vi.mock("@/hooks/use-markets", () => ({
       total: positionState.rows.length,
       syncedAt: NOW,
       loading: false,
+      awaitingPostTxSync: positionState.awaitingPostTxSync,
       refreshing: false,
       updatedAt: NOW * 1000,
       isStaleError: false,
@@ -355,6 +357,7 @@ function renderMePage() {
 
 beforeEach(() => {
   positionState.rows = [];
+  positionState.awaitingPostTxSync = false;
   fetchRedemptions.mockReset().mockResolvedValue([]);
   window.localStorage.clear();
   resetBalanceVisibilityForTests();
@@ -855,5 +858,53 @@ describe("MePage Claim 跳转分流", () => {
     expect(within(historyGroup).getByText("History Market #11")).toBeInTheDocument();
     expect(within(historyGroup).getByText("History Market #12")).toBeInTheDocument();
     expect(within(historyGroup).queryByText("History Market #1")).toBeNull();
+  });
+
+  it("问题二：交易后同步完成前（awaitingPostTxSync=true）显示骨架屏，绝不闪现旧缓存中的 2 条待领取", async () => {
+    const staleClaimA = makeMarket(91, {
+      title: "Already Claimed 99 Market",
+      status: "resolved",
+      winner: "yes",
+      expiry: NOW - 600,
+      endTs: NOW - 600,
+      finishTs: NOW - 300,
+    });
+    const realClaimB = makeMarket(92, {
+      title: "Remaining Claimable Market",
+      status: "resolved",
+      winner: "yes",
+      expiry: NOW - 500,
+      endTs: NOW - 500,
+      finishTs: NOW - 250,
+    });
+    positionState.rows = [
+      { market: staleClaimA, position: makePosition({ yes: 99_000_000n }) },
+      { market: realClaimB, position: makePosition({ yes: 5_000_000n }) },
+    ];
+    positionState.awaitingPostTxSync = true;
+
+    const { rerender } = renderMePage();
+    // Stale 2 claimables must NOT flash on screen while post-tx sync is running
+    expect(screen.queryByTestId("me-group-claimable")).toBeNull();
+    expect(screen.queryByText("Already Claimed 99 Market")).toBeNull();
+
+    // Sync completes with only the true 1 remaining claimable
+    positionState.rows = [
+      { market: realClaimB, position: makePosition({ yes: 5_000_000n }) },
+    ];
+    positionState.awaitingPostTxSync = false;
+    const nextClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    rerender(
+      <QueryClientProvider client={nextClient}>
+        <LocaleProvider>
+          <MePage />
+        </LocaleProvider>
+      </QueryClientProvider>
+    );
+
+    const claimableGroup = await screen.findByTestId("me-group-claimable");
+    expect(within(claimableGroup).getByText("Remaining Claimable Market")).toBeInTheDocument();
+    expect(within(claimableGroup).queryByText("Already Claimed 99 Market")).toBeNull();
+    expect(within(claimableGroup).getByText("1")).toBeInTheDocument();
   });
 });

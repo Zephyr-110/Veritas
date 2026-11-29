@@ -483,7 +483,10 @@
     "sandboxPollingTitle": "等待链上自动结算",
     "reportPending": "正在等待到期后的首份可验证报告。",
     "sandboxPollingBody": "市场已到期，页面正每 4 秒自动轮询链上结算状态；结算完成后将在此直接亮起领取按钮。",
-    "sandboxManualResolve": "立即提交结算"
+    "sandboxManualResolve": "立即提交结算",
+    "syncingBalance": "余额同步中…",
+    "syncStaleHint": "交易已确认，但链上余额尚未同步。",
+    "syncRefreshAction": "手动刷新余额"
   },
   "tx": {
     "view": "查看交易",
@@ -695,6 +698,8 @@
     "noSol": "SOL 不足支付账户租金或手续费（创建市场需约 0.02 SOL）。请先领取 Devnet SOL。",
     "insufficient": "余额不足。请充值。",
     "blockhash": "区块哈希已过期。请重试。",
+    "blockhashRetrying": "区块哈希已过期，正在使用最新区块哈希重新发起，请再次确认签名。",
+    "blockhashRetryingSandbox": "区块哈希已过期，正在使用最新区块哈希自动重试…",
     "rejected": "已在钱包中拒绝签名。",
     "walletSign": "钱包签名阶段失败，原始错误已记入浏览器控制台日志，请重试。",
     "rpc": "无法连接 RPC。请检查设置。",

@@ -1326,4 +1326,120 @@ describe("server-db & API routes", () => {
     expect(jsonFlat.total).toBe(16);
     expect(jsonFlat.hasMore).toBe(true);
   });
+
+  it("问题二：syncWalletPositionsOnDemand 在有在途同步时优先等待其落库，并发请求不会绕过在途任务读到旧的 2 条待领取", async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const addresses = seedMarkets(dbPath, 16, nowSec);
+    const db = getServerDb(dbPath);
+    const wallet = Keypair.generate().publicKey;
+    const walletStr = wallet.toBase58();
+
+    // Two resolved YES-winner markets (addresses[12] and addresses[14])
+    const marketA = addresses[12];
+    const marketB = addresses[14];
+    const insertPos = db.prepare(`
+      INSERT INTO wallet_positions (
+        wallet, market_address, program_id, yes_amount, no_amount, lp_shares,
+        pending_yes, pending_no, claimable_amount, can_claim, collateral_amount, updated_at
+      ) VALUES (?, ?, ?, '5000000', '0', '0', '0', '0', '5000000', 1, '0', ?)
+    `);
+    insertPos.run(walletStr, marketA, DEFAULT_PROGRAM_ID, nowSec - 5);
+    insertPos.run(walletStr, marketB, DEFAULT_PROGRAM_ID, nowSec - 5);
+    db.prepare(
+      "INSERT INTO wallet_sync_state (wallet, program_id, synced_at) VALUES (?, ?, ?)"
+    ).run(walletStr, DEFAULT_PROGRAM_ID, nowSec - 5);
+
+    const bMint = (
+      db.prepare("SELECT yes_mint FROM markets WHERE address = ?").get(marketB) as { yes_mint: string }
+    ).yes_mint;
+    const makeSplData = (mintStr: string, amount: bigint) => {
+      const data = Buffer.alloc(165);
+      new PublicKey(mintStr).toBuffer().copy(data, 0);
+      wallet.toBuffer().copy(data, 32);
+      data.writeBigUInt64LE(amount, 64);
+      data.writeUInt8(1, 108);
+      return data;
+    };
+
+    // Market A was just redeemed on-chain -> RPC returns only Market B (1 claimable)
+    let releaseRpc!: () => void;
+    const rpcGate = new Promise<void>((resolve) => {
+      releaseRpc = resolve;
+    });
+    const getProgramAccounts = vi.fn(async () => {
+      await rpcGate;
+      return [];
+    });
+    const fakeConn = {
+      rpcEndpoint: "https://api.devnet.solana.com",
+      getTokenAccountsByOwner: vi.fn(async () => ({
+        value: [
+          {
+            pubkey: Keypair.generate().publicKey,
+            account: {
+              owner: TOKEN_PROGRAM_ID,
+              lamports: 2_039_280,
+              executable: false,
+              rentEpoch: 0,
+              data: makeSplData(bMint, 5_000_000n),
+            },
+          },
+        ],
+      })),
+      getProgramAccounts,
+    } as unknown as Connection;
+
+    delete process.env.VERITAS_DISABLE_ON_DEMAND_SYNC;
+
+    // Request 1 starts forceRefresh sync (in-flight)
+    const p1 = syncWalletPositionsOnDemand({
+      wallet: walletStr,
+      programId: DEFAULT_PROGRAM_ID,
+      forceRefresh: true,
+      dbPath,
+      connectionOverride: fakeConn,
+    });
+
+    // While p1 is still in-flight, p2 (within 30s TTL) and p3 (within 1s cooldown) arrive
+    let p2ResolvedEarly = false;
+    let p3ResolvedEarly = false;
+    const p2 = syncWalletPositionsOnDemand({
+      wallet: walletStr,
+      programId: DEFAULT_PROGRAM_ID,
+      forceRefresh: false,
+      dbPath,
+      connectionOverride: fakeConn,
+    }).then((r) => {
+      p2ResolvedEarly = true;
+      return r;
+    });
+    const p3 = syncWalletPositionsOnDemand({
+      wallet: walletStr,
+      programId: DEFAULT_PROGRAM_ID,
+      forceRefresh: true,
+      dbPath,
+      connectionOverride: fakeConn,
+    }).then((r) => {
+      p3ResolvedEarly = true;
+      return r;
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(p2ResolvedEarly).toBe(false);
+    expect(p3ResolvedEarly).toBe(false);
+
+    // Release RPC -> all three resolve together after DB commits the true 1-claimable state
+    releaseRpc();
+    await Promise.all([p1, p2, p3]);
+    expect(getProgramAccounts).toHaveBeenCalledTimes(1);
+
+    const grouped = queryWalletPositionsGrouped({
+      wallet: walletStr,
+      programId: DEFAULT_PROGRAM_ID,
+      dbPath,
+    });
+    expect(grouped.groups.claimable.total).toBe(1);
+    expect(grouped.groups.claimable.items[0].market.address).toBe(marketB);
+  });
 });

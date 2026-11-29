@@ -39,6 +39,8 @@ if (typeof window !== "undefined") {
   (window as Window & { Buffer: typeof Buffer }).Buffer = window.Buffer || Buffer;
 }
 
+export const LEGACY_DEFAULT_RPC = "https://api.devnet.solana.com";
+
 const fallbackSettings: AppSettings = {
   rpcUrl: DEFAULT_RPC,
   cluster: DEFAULT_CLUSTER as ClusterName,
@@ -46,27 +48,53 @@ const fallbackSettings: AppSettings = {
   collateralMint: DEFAULT_COLLATERAL_MINT,
 };
 
-function sanitizeSettings(raw: Partial<AppSettings> | null | undefined): AppSettings {
-  const merged = { ...fallbackSettings, ...(raw ?? {}) };
-  if (!parsePubkey(merged.programId)) merged.programId = fallbackSettings.programId;
-  if (!parsePubkey(merged.collateralMint)) merged.collateralMint = fallbackSettings.collateralMint;
-  if (!merged.rpcUrl || !/^https?:\/\//i.test(merged.rpcUrl) && merged.rpcUrl !== "http://127.0.0.1:8899") {
-    if (!merged.rpcUrl) merged.rpcUrl = fallbackSettings.rpcUrl;
+function normalizeRpcUrl(url: string): string {
+  return url.trim().replace(/\/+$/, "");
+}
+
+function sanitizeSettings(
+  raw: Partial<AppSettings> | null | undefined,
+  fallback: AppSettings = fallbackSettings
+): AppSettings {
+  const merged = { ...fallback, ...(raw ?? {}) };
+  if (!parsePubkey(merged.programId)) merged.programId = fallback.programId;
+  if (!parsePubkey(merged.collateralMint)) merged.collateralMint = fallback.collateralMint;
+  if (!merged.rpcUrl || (!/^https?:\/\//i.test(merged.rpcUrl) && merged.rpcUrl !== "http://127.0.0.1:8899")) {
+    if (!merged.rpcUrl) merged.rpcUrl = fallback.rpcUrl;
   }
   if (!["localnet", "devnet", "testnet", "mainnet-beta"].includes(merged.cluster)) {
-    merged.cluster = fallbackSettings.cluster;
+    merged.cluster = fallback.cluster;
   }
   return merged;
 }
 
-function loadSettings(): AppSettings {
-  if (typeof window === "undefined") return fallbackSettings;
+export function loadSettings(defaultRpc: string = DEFAULT_RPC): AppSettings {
+  const fallback: AppSettings = { ...fallbackSettings, rpcUrl: defaultRpc };
+  if (typeof window === "undefined") return fallback;
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return fallbackSettings;
-    return sanitizeSettings(JSON.parse(raw) as Partial<AppSettings>);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const clean = sanitizeSettings(parsed, fallback);
+    const legacyNorm = normalizeRpcUrl(LEGACY_DEFAULT_RPC);
+    const defaultNorm = normalizeRpcUrl(defaultRpc);
+    if (
+      typeof parsed?.rpcUrl === "string" &&
+      normalizeRpcUrl(parsed.rpcUrl) === legacyNorm &&
+      defaultNorm &&
+      defaultNorm !== legacyNorm
+    ) {
+      const migrated: AppSettings = { ...clean, rpcUrl: defaultRpc };
+      try {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
+      } catch {
+        /* storage unavailable */
+      }
+      return migrated;
+    }
+    return clean;
   } catch {
-    return fallbackSettings;
+    return fallback;
   }
 }
 
@@ -337,24 +365,27 @@ function SettingsInner({ children }: { children: ReactNode }) {
   const bump = useCallback(() => {
     refreshTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
     refreshTimersRef.current = [];
-    const invalidatePostTx = (includeLists: boolean) => {
-      markTxRefresh();
+    const invalidatePostTx = (initial: boolean) => {
+      markTxRefresh(initial);
       void queryClient.invalidateQueries({ queryKey: ["market"], refetchType: "all" });
       void queryClient.invalidateQueries({ queryKey: ["position"], refetchType: "all" });
-      void queryClient.invalidateQueries({ queryKey: ["positions"], refetchType: "all" });
+      void queryClient.invalidateQueries({
+        queryKey: ["positions"],
+        refetchType: initial ? "all" : "active",
+      });
       void queryClient.invalidateQueries({ queryKey: ["redemptions"], refetchType: "all" });
       void queryClient.invalidateQueries({ queryKey: ["sandbox-balance"], refetchType: "all" });
       void queryClient.invalidateQueries({ queryKey: ["wallet-balance"], refetchType: "all" });
       void queryClient.invalidateQueries({ queryKey: ["ruling-db"], refetchType: "all" });
       void queryClient.invalidateQueries({ queryKey: ["ruling"], refetchType: "all" });
-      if (includeLists) {
+      if (initial) {
         void queryClient.invalidateQueries({ queryKey: ["markets"], refetchType: "all" });
         void queryClient.invalidateQueries({ queryKey: ["visible-vaults"] });
       }
     };
     setNonce((n) => n + 1);
     invalidatePostTx(true);
-    for (const delayMs of [1500, 4000]) {
+    for (const delayMs of [1500, 4000, 8000]) {
       const id = window.setTimeout(() => invalidatePostTx(false), delayMs);
       refreshTimersRef.current.push(id);
     }

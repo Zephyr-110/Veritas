@@ -13,7 +13,7 @@ import { CHAINLINK_OCR2_PROGRAM_ID } from "./constants";
 import { ixResolveMarket } from "./instructions";
 import { fetchMarketSnapshot, type MarketView } from "./markets";
 import type { AnchorWalletLike } from "./program";
-import { sendIxs } from "./send";
+import { sendIxs, type SendIxsOptions } from "./send";
 
 const OCR2_PROGRAM_KEY = new PublicKey(CHAINLINK_OCR2_PROGRAM_ID);
 const MAX_SIGNATURE_PAGES = 20;
@@ -237,7 +237,8 @@ export async function resolveMarketWithChainlink(
   wallet: AnchorWalletLike,
   program: Program<PredictionMarket>,
   market: MarketView,
-  prepared?: StraddlingReports
+  prepared?: StraddlingReports,
+  opts?: SendIxsOptions
 ): Promise<string> {
   const found = prepared ?? await findStraddlingReports(
     connection, market.ocr2State, market.endTs, await fetchMarketSnapshot(connection, market.pdas.snapshot)
@@ -247,5 +248,5 @@ export async function resolveMarketWithChainlink(
     rawPost: found.post.raw,
     hasSnapshot: found.hasSnapshot,
   });
-  return sendIxs(connection, wallet, ixs);
+  return sendIxs(connection, wallet, ixs, [], opts);
 }

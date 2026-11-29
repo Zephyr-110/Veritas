@@ -69,7 +69,7 @@ vi.mock("@/components/ui", async (importOriginal) => {
   return { ...actual, useTx: () => ({ busy: false, run }) };
 });
 
-const { SettleDesk } = await import("@/components/settle-desk");
+const { POST_TX_SYNC_TIMEOUT_MS, SettleDesk } = await import("@/components/settle-desk");
 const { LocaleProvider } = await import("@/i18n/provider");
 
 function makeMarket(overrides: Partial<MarketView> = {}): MarketView {
@@ -208,6 +208,123 @@ describe("SettleDesk 合并与兑付", () => {
     const market = makeMarket({ status: "resolved", winner: "yes" });
     renderDesk(market, makePosition({ yes: 0n, no: 9_000_000n }));
     expect(screen.queryByRole("button", { name: /Redeem/ })).toBeNull();
+  });
+
+  it("问题一：胜方兑付成功后按钮立即禁用并显示同步中，RPC 滞后返回旧余额仍保持禁用并超时给出手动刷新，归零后消失", async () => {
+    vi.useFakeTimers();
+    run.mockImplementationOnce(async (_label: string, build: () => Promise<unknown>) => {
+      await build();
+      return "sig-redeem-99";
+    });
+    const onRefreshPosition = vi.fn();
+    const market = makeMarket({ status: "resolved", winner: "yes" });
+    const { rerender } = render(
+      <LocaleProvider>
+        <SettleDesk
+          market={market}
+          position={makePosition({ yes: 99_000_000n })}
+          onRefreshPosition={onRefreshPosition}
+        />
+      </LocaleProvider>
+    );
+
+    const btn = screen.getByRole("button", { name: "Redeem 99.00 USDT" });
+    expect(btn).toBeEnabled();
+
+    await act(async () => {
+      btn.click();
+      await Promise.resolve();
+    });
+    expect(ixGetCollateral).toHaveBeenCalledTimes(1);
+
+    // Immediately after tx succeeds, button is disabled and shows Syncing balance… (never clickable with old 99.00)
+    const syncingBtn = screen.getByRole("button", { name: "Syncing balance…" });
+    expect(syncingBtn).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Redeem 99.00 USDT" })).toBeNull();
+
+    // Clicking disabled syncing button does NOT fire a duplicate claim
+    await act(async () => {
+      syncingBtn.click();
+    });
+    expect(ixGetCollateral).toHaveBeenCalledTimes(1);
+
+    // RPC lag returns stale 99.00 USDT again -> button stays disabled, never re-enables old amount
+    rerender(
+      <LocaleProvider>
+        <SettleDesk
+          market={market}
+          position={makePosition({ yes: 99_000_000n })}
+          onRefreshPosition={onRefreshPosition}
+        />
+      </LocaleProvider>
+    );
+    expect(screen.getByRole("button", { name: "Syncing balance…" })).toBeDisabled();
+
+    // After timeout without balance update -> stays disabled AND reveals manual refresh action
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POST_TX_SYNC_TIMEOUT_MS);
+    });
+    expect(screen.getByRole("button", { name: "Syncing balance…" })).toBeDisabled();
+    const staleBox = screen.getByTestId("redeem-sync-stale");
+    expect(staleBox).toHaveTextContent("Transaction confirmed, but RPC balance has not updated yet.");
+
+    await act(async () => {
+      screen.getByRole("button", { name: "Refresh balance" }).click();
+    });
+    expect(onRefreshPosition).toHaveBeenCalledTimes(1);
+    expect(bump).toHaveBeenCalledTimes(1);
+
+    // Once RPC converges to 0 -> claim card disappears completely
+    rerender(
+      <LocaleProvider>
+        <SettleDesk
+          market={market}
+          position={makePosition({ yes: 0n })}
+          onRefreshPosition={onRefreshPosition}
+        />
+      </LocaleProvider>
+    );
+    expect(screen.queryByRole("button", { name: /Syncing balance|Redeem/ })).toBeNull();
+  });
+
+  it("问题一：作废兑付成功后锁定当侧为同步中，切换到另一侧不受阻，当侧余额下降后自动解锁", async () => {
+    run.mockImplementationOnce(async (_label: string, build: () => Promise<unknown>) => {
+      await build();
+      return "sig-void-yes";
+    });
+    const market = makeMarket({ status: "staleBurn", finishTs: 1_900_000_000 });
+    const { rerender } = render(
+      <LocaleProvider>
+        <SettleDesk
+          market={market}
+          position={makePosition({ yes: 6_000_000n, no: 4_000_000n })}
+        />
+      </LocaleProvider>
+    );
+
+    const redeemBtn = screen.getByRole("button", { name: "Redeem 3.00 USDT" });
+    await userEvent.click(redeemBtn);
+
+    expect(await screen.findByRole("button", { name: "Syncing balance…" })).toBeDisabled();
+
+    // Switching to NO side remains enabled since only YES was claimed
+    await userEvent.click(screen.getByRole("button", { name: "Redeem NO" }));
+    expect(screen.getByRole("button", { name: "Redeem 2.00 USDT" })).toBeEnabled();
+
+    // Switching back to YES still shows disabled Syncing balance… until YES balance drops
+    await userEvent.click(screen.getByRole("button", { name: "Redeem YES" }));
+    expect(screen.getByRole("button", { name: "Syncing balance…" })).toBeDisabled();
+
+    // Once YES drops from 6 -> 2, lock releases and updates to remaining amount
+    rerender(
+      <LocaleProvider>
+        <SettleDesk
+          market={market}
+          position={makePosition({ yes: 2_000_000n, no: 4_000_000n })}
+        />
+      </LocaleProvider>
+    );
+    expect(screen.getByRole("button", { name: "Redeem 1.00 USDT" })).toBeEnabled();
   });
 });
 

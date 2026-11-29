@@ -832,6 +832,14 @@ export function GuestSessionProvider({ children }: { children: ReactNode }) {
             href: undefined,
             sticky: true,
           });
+        } else if (stage.stage === "retrying") {
+          update(toastId, {
+            kind: "info",
+            title: label,
+            detail: stage.reasonKey,
+            href: undefined,
+            sticky: true,
+          });
         } else if (stage.stage === "broadcasted") {
           const link = explorerTx(stage.signature, settings.cluster);
           update(toastId, {

@@ -54,11 +54,19 @@ describe("sendSandboxIxs", () => {
     const getLatestBlockhash = vi
       .fn()
       .mockResolvedValueOnce({
+        blockhash: "11111111111111111111111111111110",
+        lastValidBlockHeight: 99,
+      })
+      .mockResolvedValueOnce({
         blockhash: "11111111111111111111111111111111",
         lastValidBlockHeight: 100,
       })
       .mockResolvedValueOnce({
         blockhash: "11111111111111111111111111111112",
+        lastValidBlockHeight: 199,
+      })
+      .mockResolvedValueOnce({
+        blockhash: "11111111111111111111111111111113",
         lastValidBlockHeight: 200,
       });
     const sendRawTransaction = vi
@@ -85,8 +93,9 @@ describe("sendSandboxIxs", () => {
     });
 
     expect(sig).toBe("sig-retry-2");
-    expect(getLatestBlockhash).toHaveBeenCalledTimes(2);
+    expect(getLatestBlockhash).toHaveBeenCalledTimes(4);
     expect(sendRawTransaction).toHaveBeenCalledTimes(2);
+    expect(stages).toContainEqual({ stage: "retrying", reasonKey: "errors.blockhashRetryingSandbox" });
     expect(stages[stages.length - 1]).toEqual({ stage: "confirmed", signature: "sig-retry-2" });
   });
 
@@ -245,6 +254,271 @@ describe("sendSandboxIxs", () => {
         rawErr
       );
       expect(connection.sendRawTransaction).not.toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it("问题三(a)：sendIxs 模拟通过后重新拉取最新 blockhash 再请求签名，快路径仅签名一次且不弹重试提示", async () => {
+    const kp = Keypair.generate();
+    const callOrder: string[] = [];
+    const signedBlockhashes: Array<string | undefined> = [];
+    const onBlockhashRetry = vi.fn();
+
+    const getLatestBlockhash = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        callOrder.push("bh-sim");
+        return { blockhash: "1111111111111111111111111111111A", lastValidBlockHeight: 100 };
+      })
+      .mockImplementationOnce(async () => {
+        callOrder.push("bh-sign");
+        return { blockhash: "1111111111111111111111111111111B", lastValidBlockHeight: 150 };
+      });
+    const simulateTransaction = vi.fn().mockImplementation(async (tx) => {
+      callOrder.push(`sim:${tx.recentBlockhash}`);
+      return { value: { err: null, logs: [] } };
+    });
+    const wallet = {
+      publicKey: kp.publicKey,
+      signTransaction: vi.fn().mockImplementation(async (tx) => {
+        callOrder.push(`sign:${tx.recentBlockhash}`);
+        signedBlockhashes.push(tx.recentBlockhash);
+        tx.sign(kp);
+        return tx;
+      }),
+      signAllTransactions: vi.fn(),
+    };
+    const sendRawTransaction = vi.fn().mockResolvedValue("sig-fast-ok");
+    const confirmTransaction = vi.fn().mockResolvedValue({ value: { err: null } });
+
+    const connection = {
+      getLatestBlockhash,
+      simulateTransaction,
+      sendRawTransaction,
+      confirmTransaction,
+    } as unknown as Connection;
+
+    const sig = await sendIxs(connection, wallet, [makeDummyIx(kp.publicKey)], [], {
+      onBlockhashRetry,
+    });
+
+    expect(sig).toBe("sig-fast-ok");
+    expect(callOrder).toEqual([
+      "bh-sim",
+      "sim:1111111111111111111111111111111A",
+      "bh-sign",
+      "sign:1111111111111111111111111111111B",
+    ]);
+    expect(signedBlockhashes).toEqual(["1111111111111111111111111111111B"]);
+    expect(wallet.signTransaction).toHaveBeenCalledTimes(1);
+    expect(onBlockhashRetry).not.toHaveBeenCalled();
+    expect(sendRawTransaction).toHaveBeenCalledWith(expect.any(Buffer), {
+      skipPreflight: false,
+      preflightCommitment: "confirmed",
+    });
+    expect(confirmTransaction).toHaveBeenCalledWith(
+      {
+        signature: "sig-fast-ok",
+        blockhash: "1111111111111111111111111111111B",
+        lastValidBlockHeight: 150,
+      },
+      "confirmed"
+    );
+  });
+
+  it("问题三(b)：慢签名导致 sendRawTransaction 报 Blockhash not found 时提示用户并自动换新 blockhash 重试一次成功", async () => {
+    const kp = Keypair.generate();
+    const events: string[] = [];
+    const onBlockhashRetry = vi.fn((info) => {
+      events.push(`retry:${info.attempt}:${info.reasonKey}`);
+    });
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const getLatestBlockhash = vi
+        .fn()
+        .mockResolvedValueOnce({ blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 100 })
+        .mockResolvedValueOnce({ blockhash: "11111111111111111111111111111112", lastValidBlockHeight: 105 })
+        .mockResolvedValueOnce({ blockhash: "11111111111111111111111111111113", lastValidBlockHeight: 200 })
+        .mockResolvedValueOnce({ blockhash: "11111111111111111111111111111114", lastValidBlockHeight: 205 });
+
+      const wallet = {
+        publicKey: kp.publicKey,
+        signTransaction: vi.fn().mockImplementation(async (tx) => {
+          events.push(`sign:${tx.recentBlockhash}`);
+          tx.sign(kp);
+          return tx;
+        }),
+        signAllTransactions: vi.fn(),
+      };
+      const sendRawTransaction = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("Transaction simulation failed: Blockhash not found"))
+        .mockResolvedValueOnce("sig-retried-ok");
+      const confirmTransaction = vi.fn().mockResolvedValue({ value: { err: null } });
+
+      const connection = {
+        getLatestBlockhash,
+        simulateTransaction: vi.fn().mockResolvedValue({ value: { err: null, logs: [] } }),
+        sendRawTransaction,
+        confirmTransaction,
+      } as unknown as Connection;
+
+      const sig = await sendIxs(connection, wallet, [makeDummyIx(kp.publicKey)], [], {
+        onBlockhashRetry,
+      });
+
+      expect(sig).toBe("sig-retried-ok");
+      expect(wallet.signTransaction).toHaveBeenCalledTimes(2);
+      expect(sendRawTransaction).toHaveBeenCalledTimes(2);
+      expect(onBlockhashRetry).toHaveBeenCalledTimes(1);
+      expect(events).toEqual([
+        "sign:11111111111111111111111111111112",
+        "retry:1:errors.blockhashRetrying",
+        "sign:11111111111111111111111111111114",
+      ]);
+      // Stage timings logged through existing logTxError channel
+      expect(errSpy).toHaveBeenCalledWith(
+        expect.stringContaining("[veritas-tx] sendRawTransaction.blockhashRetry"),
+        expect.objectContaining({ classifiedAs: "errors.blockhash" }),
+        expect.any(Error)
+      );
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it("问题三(b)：确认阶段仅在严格确定过期且未落地时重试一次；可能已落地或未超块高绝不重发", async () => {
+    const kp = Keypair.generate();
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      // Case 1: Blockheight exceeded + status=null + getBlockHeight > lastValidBlockHeight -> safe retry once
+      const bh = (seed: number) => new PublicKey(Buffer.alloc(32, seed)).toBase58();
+      const wallet1 = {
+        publicKey: kp.publicKey,
+        signTransaction: vi.fn().mockImplementation(async (tx) => {
+          tx.sign(kp);
+          return tx;
+        }),
+        signAllTransactions: vi.fn(),
+      };
+      const onRetry1 = vi.fn();
+      const conn1 = {
+        getLatestBlockhash: vi
+          .fn()
+          .mockResolvedValueOnce({ blockhash: bh(21), lastValidBlockHeight: 100 })
+          .mockResolvedValueOnce({ blockhash: bh(22), lastValidBlockHeight: 105 })
+          .mockResolvedValueOnce({ blockhash: bh(23), lastValidBlockHeight: 200 })
+          .mockResolvedValueOnce({ blockhash: bh(24), lastValidBlockHeight: 205 }),
+        simulateTransaction: vi.fn().mockResolvedValue({ value: { err: null, logs: [] } }),
+        sendRawTransaction: vi
+          .fn()
+          .mockResolvedValueOnce("sig-expired-1")
+          .mockResolvedValueOnce("sig-retry-confirmed"),
+        confirmTransaction: vi
+          .fn()
+          .mockRejectedValueOnce(new Error("TransactionExpiredBlockheightExceededError: block height exceeded"))
+          .mockResolvedValueOnce({ value: { err: null } }),
+        getSignatureStatuses: vi.fn().mockResolvedValue({ value: [null] }),
+        getBlockHeight: vi.fn().mockResolvedValue(120), // > 105
+      } as unknown as Connection;
+
+      const sig1 = await sendIxs(conn1, wallet1, [makeDummyIx(kp.publicKey)], [], {
+        onBlockhashRetry: onRetry1,
+      });
+      expect(sig1).toBe("sig-retry-confirmed");
+      expect(wallet1.signTransaction).toHaveBeenCalledTimes(2);
+      expect(onRetry1).toHaveBeenCalledTimes(1);
+
+      // Case 2: Generic timeout while blockHeight <= lastValidBlockHeight -> NEVER double-send
+      const wallet2 = {
+        publicKey: kp.publicKey,
+        signTransaction: vi.fn().mockImplementation(async (tx) => {
+          tx.sign(kp);
+          return tx;
+        }),
+        signAllTransactions: vi.fn(),
+      };
+      const onRetry2 = vi.fn();
+      const sendRaw2 = vi.fn().mockResolvedValue("sig-maybe-landed");
+      const conn2 = {
+        getLatestBlockhash: vi.fn().mockResolvedValue({
+          blockhash: bh(31),
+          lastValidBlockHeight: 500,
+        }),
+        simulateTransaction: vi.fn().mockResolvedValue({ value: { err: null, logs: [] } }),
+        sendRawTransaction: sendRaw2,
+        confirmTransaction: vi
+          .fn()
+          .mockRejectedValue(new Error("TransactionExpiredTimeoutError: timed out")),
+        getSignatureStatuses: vi.fn().mockResolvedValue({ value: [null] }),
+        getBlockHeight: vi.fn().mockResolvedValue(450), // <= 500
+      } as unknown as Connection;
+
+      await expect(
+        sendIxs(conn2, wallet2, [makeDummyIx(kp.publicKey)], [], { onBlockhashRetry: onRetry2 })
+      ).rejects.toThrow("TransactionExpiredTimeoutError");
+      expect(wallet2.signTransaction).toHaveBeenCalledTimes(1);
+      expect(sendRaw2).toHaveBeenCalledTimes(1);
+      expect(onRetry2).not.toHaveBeenCalled();
+
+      // Case 3: Confirm threw blockheight exceeded, but status lookup reveals tx ACTUALLY landed -> return original sig, NO retry
+      const wallet3 = {
+        publicKey: kp.publicKey,
+        signTransaction: vi.fn().mockImplementation(async (tx) => {
+          tx.sign(kp);
+          return tx;
+        }),
+        signAllTransactions: vi.fn(),
+      };
+      const onRetry3 = vi.fn();
+      const sendRaw3 = vi.fn().mockResolvedValue("sig-already-landed");
+      const conn3 = {
+        getLatestBlockhash: vi.fn().mockResolvedValue({
+          blockhash: bh(41),
+          lastValidBlockHeight: 500,
+        }),
+        simulateTransaction: vi.fn().mockResolvedValue({ value: { err: null, logs: [] } }),
+        sendRawTransaction: sendRaw3,
+        confirmTransaction: vi
+          .fn()
+          .mockRejectedValue(new Error("TransactionExpiredBlockheightExceededError: block height exceeded")),
+        getSignatureStatuses: vi.fn().mockResolvedValue({
+          value: [{ err: null, confirmationStatus: "confirmed" }],
+        }),
+        getBlockHeight: vi.fn().mockResolvedValue(510),
+      } as unknown as Connection;
+
+      const sig3 = await sendIxs(conn3, wallet3, [makeDummyIx(kp.publicKey)], [], {
+        onBlockhashRetry: onRetry3,
+      });
+      expect(sig3).toBe("sig-already-landed");
+      expect(wallet3.signTransaction).toHaveBeenCalledTimes(1);
+      expect(sendRaw3).toHaveBeenCalledTimes(1);
+      expect(onRetry3).not.toHaveBeenCalled();
+
+      // Case 4: Sandbox path also NEVER double-sends on ambiguous timeout when blockHeight <= lastValidBlockHeight
+      const sendRaw4 = vi.fn().mockResolvedValue("sig-sbx-ambiguous");
+      const conn4 = {
+        getLatestBlockhash: vi.fn().mockResolvedValue({
+          blockhash: bh(51),
+          lastValidBlockHeight: 500,
+        }),
+        simulateTransaction: vi.fn().mockResolvedValue({ value: { err: null, logs: [] } }),
+        sendRawTransaction: sendRaw4,
+        confirmTransaction: vi
+          .fn()
+          .mockRejectedValue(new Error("TransactionExpiredTimeoutError: timed out")),
+        getSignatureStatuses: vi.fn().mockResolvedValue({ value: [null] }),
+        getBlockHeight: vi.fn().mockResolvedValue(420),
+      } as unknown as Connection;
+
+      await expect(sendSandboxIxs(conn4, kp, [makeDummyIx(kp.publicKey)])).rejects.toThrow(
+        "TransactionExpiredTimeoutError"
+      );
+      expect(sendRaw4).toHaveBeenCalledTimes(1);
     } finally {
       errSpy.mockRestore();
     }

@@ -1055,6 +1055,12 @@ export async function syncWalletPositionsOnDemand(opts: {
     return { syncedAt: existingSync?.synced_at ?? null };
   }
   const syncKey = `${opts.dbPath ?? "default"}:${programId}:${opts.wallet}`;
+  if (!globalScope.__veritasWalletSyncs) {
+    globalScope.__veritasWalletSyncs = new Map();
+  }
+  const inFlight = globalScope.__veritasWalletSyncs.get(syncKey);
+  if (inFlight) return inFlight;
+
   const lastForceAt = globalScope.__veritasWalletForceSyncAt?.get(syncKey);
   if (opts.forceRefresh) {
     if (lastForceAt != null && nowMs - lastForceAt < forceCooldownMs) {
@@ -1063,12 +1069,6 @@ export async function syncWalletPositionsOnDemand(opts: {
   } else if (existingSync && nowSec - existingSync.synced_at < ttlSec) {
     return { syncedAt: existingSync.synced_at };
   }
-
-  if (!globalScope.__veritasWalletSyncs) {
-    globalScope.__veritasWalletSyncs = new Map();
-  }
-  const inFlight = globalScope.__veritasWalletSyncs.get(syncKey);
-  if (inFlight) return inFlight;
 
   if (opts.forceRefresh) {
     if (!globalScope.__veritasWalletForceSyncAt) {

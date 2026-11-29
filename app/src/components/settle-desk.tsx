@@ -37,16 +37,66 @@ import { useT } from "@/i18n/provider";
 import { Button, Card, Field, SegTabs, StableText, TextInput, openWalletModal, useTx } from "./ui";
 import { useGuestSession, useSandboxTx } from "./guest-session";
 
-export function SettleDesk({ market, position }: { market: MarketView; position: UserPosition }) {
+export const POST_TX_SYNC_TIMEOUT_MS = 8_000;
+
+type PostTxAmountLock = {
+  prevAmount: bigint;
+  timedOut: boolean;
+};
+
+function SyncStaleNotice({
+  testId,
+  refreshing,
+  onRefresh,
+}: {
+  testId: string;
+  refreshing?: boolean;
+  onRefresh: () => void;
+}) {
+  return (
+    <div
+      data-testid={testId}
+      className="flex flex-wrap items-center justify-between gap-2 border border-[var(--warn)]/40 bg-[var(--warn-soft)] px-3 py-2 text-xs text-[var(--warn)]"
+    >
+      <span>
+        <StableText k="settle.syncStaleHint" />
+      </span>
+      <button
+        type="button"
+        disabled={refreshing}
+        onClick={onRefresh}
+        className="link-accent font-medium underline underline-offset-2 disabled:opacity-50"
+      >
+        <StableText k="settle.syncRefreshAction" />
+      </button>
+    </div>
+  );
+}
+
+export function SettleDesk({
+  market,
+  position,
+  positionFetching = false,
+  onRefreshPosition,
+}: {
+  market: MarketView;
+  position: UserPosition;
+  positionFetching?: boolean;
+  onRefreshPosition?: () => void;
+}) {
   const program = useProgram();
   const { publicKey: realPublicKey } = useWallet();
   const { effectivePublicKey, isSandbox, locked } = useGuestSession();
   const { busy, run } = useTx();
   const { busy: sandboxBusy, runSandbox } = useSandboxTx();
   const { clearMarketErrors } = useToasts();
+  const { bump } = useRefresh();
   const anyBusy = busy || sandboxBusy;
   const marketAddr = market.address.toBase58();
+  const walletAddr = effectivePublicKey?.toBase58() ?? "";
   const prevMarketRef = useRef<{ address: string; status: MarketView["status"] } | null>(null);
+  const [redeemLock, setRedeemLock] = useState<PostTxAmountLock | null>(null);
+  const [mergeLock, setMergeLock] = useState<PostTxAmountLock | null>(null);
 
   useEffect(() => {
     const prev = prevMarketRef.current;
@@ -65,6 +115,45 @@ export function SettleDesk({ market, position }: { market: MarketView; position:
         ? position.yes
         : position.no
       : 0n;
+
+  useEffect(() => {
+    setRedeemLock(null);
+    setMergeLock(null);
+  }, [marketAddr, walletAddr]);
+
+  useEffect(() => {
+    if (redeemLock && winningAmount < redeemLock.prevAmount) {
+      setRedeemLock(null);
+    }
+  }, [redeemLock, winningAmount]);
+
+  useEffect(() => {
+    if (mergeLock && mergeable < mergeLock.prevAmount) {
+      setMergeLock(null);
+    }
+  }, [mergeLock, mergeable]);
+
+  useEffect(() => {
+    if (!redeemLock || redeemLock.timedOut) return;
+    const timer = window.setTimeout(() => {
+      setRedeemLock((prev) => (prev ? { ...prev, timedOut: true } : prev));
+    }, POST_TX_SYNC_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [redeemLock]);
+
+  useEffect(() => {
+    if (!mergeLock || mergeLock.timedOut) return;
+    const timer = window.setTimeout(() => {
+      setMergeLock((prev) => (prev ? { ...prev, timedOut: true } : prev));
+    }, POST_TX_SYNC_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [mergeLock]);
+
+  const triggerManualRefresh = () => {
+    onRefreshPosition?.();
+    bump();
+  };
+
   const isLegacyV1 = !(market.startTs && market.startTs > 0);
   const isBackfilledVoid = market.status === "windowBurn" && market.finishTs <= 0;
   const canMerge = !isLegacyV1 && market.status === "open" && mergeable > 0n;
@@ -100,60 +189,105 @@ export function SettleDesk({ market, position }: { market: MarketView; position:
                     />
                   </Button>
                 ) : (
-                  <Button
-                    type="button"
-                    busy={busy}
-                    disabled={busy || !realPublicKey || !program}
-                    onClick={() =>
-                      realPublicKey &&
-                      program &&
-                      run(
-                        t("tx.cashOut"),
-                        () => ixMergeToken(program, market, realPublicKey, mergeable),
-                        { marketAddress: marketAddr, action: "merge" }
-                      )
-                    }
-                  >
-                    <StableText
-                      k="settle.cashOut"
-                      vars={{ amount: money(mergeable, market.decimals) }}
-                      align="center"
-                    />
-                  </Button>
+                  <>
+                    <Button
+                      type="button"
+                      busy={busy}
+                      disabled={busy || Boolean(mergeLock) || !realPublicKey || !program}
+                      onClick={async () => {
+                        if (!realPublicKey || !program || mergeLock) return;
+                        const prevAmt = mergeable;
+                        const sig = await run(
+                          t("tx.cashOut"),
+                          () => ixMergeToken(program, market, realPublicKey, prevAmt),
+                          { marketAddress: marketAddr, action: "merge" }
+                        );
+                        if (sig) {
+                          setMergeLock({ prevAmount: prevAmt, timedOut: false });
+                        }
+                      }}
+                    >
+                      {mergeLock ? (
+                        <StableText k="settle.syncingBalance" align="center" />
+                      ) : (
+                        <StableText
+                          k="settle.cashOut"
+                          vars={{ amount: money(mergeable, market.decimals) }}
+                          align="center"
+                        />
+                      )}
+                    </Button>
+                    {mergeLock?.timedOut ? (
+                      <SyncStaleNotice
+                        testId="merge-sync-stale"
+                        refreshing={positionFetching}
+                        onRefresh={() => {
+                          setMergeLock((prev) => (prev ? { ...prev, timedOut: false } : prev));
+                          triggerManualRefresh();
+                        }}
+                      />
+                    ) : null}
+                  </>
                 )}
               </>
             ) : null}
             {canClaimWinner && program ? (
-              <Button
-                type="button"
-                tone={market.winner === "yes" ? "yes" : "no"}
-                busy={anyBusy}
-                disabled={anyBusy || (isSandbox && locked) || !effectivePublicKey}
-                onClick={() => {
-                  if (!effectivePublicKey) return;
-                  const mint = market.winner === "yes" ? market.pdas.yesMint : market.pdas.noMint;
-                  const build = () =>
-                    ixGetCollateral(program, market, effectivePublicKey, mint, winningAmount);
-                  if (isSandbox) {
-                    return runSandbox(t("tx.collectWinnings"), build, {
-                      marketAddress: marketAddr,
-                      action: "redeem",
-                    });
-                  }
-                  return run(t("tx.collectWinnings"), build, {
-                    marketAddress: marketAddr,
-                    action: "redeem",
-                  });
-                }}
-              >
-                <StableText
-                  k="settle.collectAmount"
-                  vars={{ amount: money(winningAmount, market.decimals) }}
-                  align="center"
-                />
-              </Button>
+              <>
+                <Button
+                  type="button"
+                  tone={market.winner === "yes" ? "yes" : "no"}
+                  busy={anyBusy}
+                  disabled={anyBusy || Boolean(redeemLock) || (isSandbox && locked) || !effectivePublicKey}
+                  onClick={async () => {
+                    if (!effectivePublicKey || redeemLock) return;
+                    const prevAmt = winningAmount;
+                    const mint = market.winner === "yes" ? market.pdas.yesMint : market.pdas.noMint;
+                    const build = () =>
+                      ixGetCollateral(program, market, effectivePublicKey, mint, prevAmt);
+                    const sig = isSandbox
+                      ? await runSandbox(t("tx.collectWinnings"), build, {
+                          marketAddress: marketAddr,
+                          action: "redeem",
+                        })
+                      : await run(t("tx.collectWinnings"), build, {
+                          marketAddress: marketAddr,
+                          action: "redeem",
+                        });
+                    if (sig) {
+                      setRedeemLock({ prevAmount: prevAmt, timedOut: false });
+                    }
+                  }}
+                >
+                  {redeemLock ? (
+                    <StableText k="settle.syncingBalance" align="center" />
+                  ) : (
+                    <StableText
+                      k="settle.collectAmount"
+                      vars={{ amount: money(winningAmount, market.decimals) }}
+                      align="center"
+                    />
+                  )}
+                </Button>
+                {redeemLock?.timedOut ? (
+                  <SyncStaleNotice
+                    testId="redeem-sync-stale"
+                    refreshing={positionFetching}
+                    onRefresh={() => {
+                      setRedeemLock((prev) => (prev ? { ...prev, timedOut: false } : prev));
+                      triggerManualRefresh();
+                    }}
+                  />
+                ) : null}
+              </>
             ) : null}
-            {canClaimVoid ? <VoidClaim market={market} position={position} /> : null}
+            {canClaimVoid ? (
+              <VoidClaim
+                market={market}
+                position={position}
+                positionFetching={positionFetching}
+                onRefreshPosition={triggerManualRefresh}
+              />
+            ) : null}
           </Card>
         </div>
       ) : null}
@@ -321,7 +455,7 @@ function ResolveButton({ market, disabled }: { market: MarketView; disabled: boo
   const wallet = useAnchorWallet();
   const { effectivePublicKey, isSandbox, locked } = useGuestSession();
   const { busy: sandboxBusy, runSandbox } = useSandboxTx();
-  const { push } = useToasts();
+  const { push, dismiss } = useToasts();
   const { bump } = useRefresh();
   const { settings } = useSettings();
   const t = useT();
@@ -373,12 +507,29 @@ function ResolveButton({ market, disabled }: { market: MarketView; disabled: boo
     }
     if (!wallet) return;
     setBusy(true);
+    let retryToastId: number | null = null;
     try {
-      const sig = await resolveMarketWithChainlink(connection, wallet, program, market, reports);
+      const sig = await resolveMarketWithChainlink(connection, wallet, program, market, reports, {
+        onBlockhashRetry: ({ reasonKey }) => {
+          if (retryToastId != null) dismiss?.(retryToastId);
+          retryToastId = push("info", label, reasonKey, undefined, {
+            ...toastMeta,
+            sticky: true,
+          });
+        },
+      });
+      if (retryToastId != null) {
+        dismiss?.(retryToastId);
+        retryToastId = null;
+      }
       const link = sig ? explorerTx(sig, settings.cluster) : null;
       push("ok", label, link ? t("tx.view") : t("tx.confirmed"), link ?? undefined, toastMeta);
       bump();
     } catch (err) {
+      if (retryToastId != null) {
+        dismiss?.(retryToastId);
+        retryToastId = null;
+      }
       logTxErrorOnce("resolve", err);
       const rejected = isSubmissionRejection(err);
       push(
@@ -412,13 +563,25 @@ function ResolveButton({ market, disabled }: { market: MarketView; disabled: boo
   );
 }
 
-function VoidClaim({ market, position }: { market: MarketView; position: UserPosition }) {
+function VoidClaim({
+  market,
+  position,
+  positionFetching = false,
+  onRefreshPosition,
+}: {
+  market: MarketView;
+  position: UserPosition;
+  positionFetching?: boolean;
+  onRefreshPosition?: () => void;
+}) {
   const program = useProgram();
   const { effectivePublicKey, isSandbox, locked } = useGuestSession();
   const { busy, run } = useTx();
   const { busy: sandboxBusy, runSandbox } = useSandboxTx();
   const anyBusy = busy || sandboxBusy;
   const t = useT();
+  const marketAddr = market.address.toBase58();
+  const walletAddr = effectivePublicKey?.toBase58() ?? "";
   const evenAmount = (nextSide: Side) => {
     const sideMax = nextSide === "yes" ? position.yes : position.no;
     const even = sideMax - (sideMax % 2n);
@@ -427,6 +590,32 @@ function VoidClaim({ market, position }: { market: MarketView; position: UserPos
   const [side, setSide] = useState<Side>(position.yes >= position.no ? "yes" : "no");
   const max = side === "yes" ? position.yes : position.no;
   const [amount, setAmount] = useState(() => evenAmount(side));
+  const [voidLock, setVoidLock] = useState<{ side: Side; prevAmount: bigint; timedOut: boolean } | null>(null);
+
+  useEffect(() => {
+    setVoidLock(null);
+  }, [marketAddr, walletAddr]);
+
+  useEffect(() => {
+    if (!voidLock) return;
+    const currentSideBalance = voidLock.side === "yes" ? position.yes : position.no;
+    if (currentSideBalance < voidLock.prevAmount) {
+      const nextEven = currentSideBalance - (currentSideBalance % 2n);
+      if (voidLock.side === side) {
+        setAmount(toUi(nextEven, market.decimals, 6));
+      }
+      setVoidLock(null);
+    }
+  }, [market.decimals, position.no, position.yes, side, voidLock]);
+
+  useEffect(() => {
+    if (!voidLock || voidLock.timedOut) return;
+    const timer = window.setTimeout(() => {
+      setVoidLock((prev) => (prev ? { ...prev, timedOut: true } : prev));
+    }, POST_TX_SYNC_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [voidLock]);
+
   const parsed = useMemo(() => {
     try {
       return { value: fromUi(amount || "0", market.decimals), invalid: false };
@@ -434,6 +623,7 @@ function VoidClaim({ market, position }: { market: MarketView; position: UserPos
       return { value: 0n, invalid: true };
     }
   }, [amount, market.decimals]);
+  const lockedOnActiveSide = Boolean(voidLock && voidLock.side === side);
 
   return (
     <div className="w-full stack-3 border border-[var(--hair)] bg-[var(--seg-bg)] p-4">
@@ -471,6 +661,7 @@ function VoidClaim({ market, position }: { market: MarketView; position: UserPos
         busy={anyBusy}
         disabled={
           anyBusy ||
+          lockedOnActiveSide ||
           (isSandbox && locked) ||
           !effectivePublicKey ||
           !program ||
@@ -478,24 +669,42 @@ function VoidClaim({ market, position }: { market: MarketView; position: UserPos
           parsed.value < 2n ||
           parsed.value > max
         }
-        onClick={() => {
-          if (!effectivePublicKey || !program) return;
-          const mint = side === "yes" ? market.pdas.yesMint : market.pdas.noMint;
+        onClick={async () => {
+          if (!effectivePublicKey || !program || lockedOnActiveSide) return;
+          const activeSide = side;
+          const prevAmt = max;
+          const mint = activeSide === "yes" ? market.pdas.yesMint : market.pdas.noMint;
           const build = () =>
             ixGetCollateral(program, market, effectivePublicKey, mint, parsed.value);
-          const toastMeta = { marketAddress: market.address.toBase58(), action: "redeemVoid" };
-          if (isSandbox) {
-            return runSandbox(t("tx.collectRefund"), build, toastMeta);
+          const toastMeta = { marketAddress: marketAddr, action: "redeemVoid" };
+          const sig = isSandbox
+            ? await runSandbox(t("tx.collectRefund"), build, toastMeta)
+            : await run(t("tx.collectRefund"), build, toastMeta);
+          if (sig) {
+            setVoidLock({ side: activeSide, prevAmount: prevAmt, timedOut: false });
           }
-          return run(t("tx.collectRefund"), build, toastMeta);
         }}
       >
-        <StableText
-          k="settle.collectAmount"
-          vars={{ amount: money(parsed.value / 2n, market.decimals) }}
-          align="center"
-        />
+        {lockedOnActiveSide ? (
+          <StableText k="settle.syncingBalance" align="center" />
+        ) : (
+          <StableText
+            k="settle.collectAmount"
+            vars={{ amount: money(parsed.value / 2n, market.decimals) }}
+            align="center"
+          />
+        )}
       </Button>
+      {lockedOnActiveSide && voidLock?.timedOut && onRefreshPosition ? (
+        <SyncStaleNotice
+          testId="void-sync-stale"
+          refreshing={positionFetching}
+          onRefresh={() => {
+            setVoidLock((prev) => (prev ? { ...prev, timedOut: false } : prev));
+            onRefreshPosition();
+          }}
+        />
+      ) : null}
     </div>
   );
 }

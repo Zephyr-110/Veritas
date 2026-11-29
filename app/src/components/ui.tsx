@@ -459,7 +459,7 @@ export function StateBlock({
 export function useTx() {
   const { connection } = useConnection();
   const wallet = useAnchorWallet();
-  const { push } = useToasts();
+  const { push, dismiss } = useToasts();
   const { bump } = useRefresh();
   const { settings } = useSettings();
   const t = useT();
@@ -471,15 +471,32 @@ export function useTx() {
     opts?: { marketAddress?: string; action?: string }
   ): Promise<string | null> => {
     setBusy(true);
+    let retryToastId: number | null = null;
     try {
       const w = mustWallet(wallet);
       const ixs = await build();
-      const sig = await sendIxs(connection, w, ixs);
+      const sig = await sendIxs(connection, w, ixs, [], {
+        onBlockhashRetry: ({ reasonKey }) => {
+          if (retryToastId != null) dismiss(retryToastId);
+          retryToastId = push("info", label, reasonKey, undefined, {
+            ...opts,
+            sticky: true,
+          });
+        },
+      });
+      if (retryToastId != null) {
+        dismiss(retryToastId);
+        retryToastId = null;
+      }
       const link = explorerTx(sig, settings.cluster);
       push("ok", label, link ? t("tx.view") : t("tx.confirmed"), link ?? undefined, opts);
       bump();
       return sig;
     } catch (err) {
+      if (retryToastId != null) {
+        dismiss(retryToastId);
+        retryToastId = null;
+      }
       logTxErrorOnce(opts?.action ?? label, err);
       push("err", t("tx.failed", { label }), parseTxError(err), undefined, opts);
       return null;

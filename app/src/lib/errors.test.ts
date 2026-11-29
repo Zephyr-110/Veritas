@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   describeRawTxError,
+  isBlockhashExpiredError,
   logTxError,
   logTxErrorOnce,
   parseTxError,
@@ -71,6 +72,27 @@ describe("errors", () => {
     });
     it("falls back to generic when unknown", () => {
       expect(parseTxError({ message: "some totally random text" })).toBe("errors.txFailed");
+    });
+
+    it("classifies BlockhashNotFound and BlockheightExceeded as errors.blockhash without misclassifying generic timeout", () => {
+      expect(isBlockhashExpiredError(new Error("Blockhash not found"))).toBe(true);
+      expect(
+        isBlockhashExpiredError(
+          new Error("TransactionExpiredBlockheightExceededError: block height exceeded")
+        )
+      ).toBe(true);
+      expect(isBlockhashExpiredError(new Error("TransactionExpiredTimeoutError: timed out"))).toBe(
+        false
+      );
+      expect(isBlockhashExpiredError(new Error("429 Too Many Requests"))).toBe(false);
+
+      setLocale("en");
+      expect(localizeError("errors.blockhashRetrying")).toMatch(/blockhash.*sign/i);
+      expect(localizeError("errors.blockhashRetryingSandbox")).toMatch(/blockhash.*retry/i);
+      setLocale("zh");
+      expect(localizeError("errors.blockhashRetrying")).toContain("区块哈希已过期");
+      expect(localizeError("errors.blockhashRetrying")).toContain("签名");
+      expect(localizeError("errors.blockhashRetryingSandbox")).toContain("区块哈希已过期");
     });
   });
 

@@ -184,6 +184,7 @@ export function useMarket(address: string | null) {
       positionQuery.isPending &&
       !(matchesSandboxMint && balance)
   );
+  const positionFetching = Boolean(publicKey && positionQuery.isFetching);
   const positionError = Boolean(
     publicKey && positionQuery.isError && !positionQuery.data
   );
@@ -214,6 +215,7 @@ export function useMarket(address: string | null) {
     market,
     position,
     positionLoading,
+    positionFetching,
     positionError,
     positionStale,
     syncMode,
