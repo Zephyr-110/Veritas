@@ -10,7 +10,13 @@ import type { FeedQuote, FeedKey } from "@/lib/types";
 export { QUOTE_STALE_MS };
 export const POLL_MS = 6_000;
 export const WATCHDOG_CHECK_MS = 5_000;
-const ERROR_RECOVER_COOLDOWN_MS = 2_000;
+export const REBUILD_BACKOFF_BASE_MS = 5_000;
+export const REBUILD_BACKOFF_MAX_MS = 30_000;
+
+export function rebuildBackoffMs(attempt: number): number {
+  const exp = Math.max(0, Math.floor(attempt));
+  return Math.min(REBUILD_BACKOFF_MAX_MS, REBUILD_BACKOFF_BASE_MS * 2 ** exp);
+}
 
 type QuotesState = {
   quotes: Record<FeedKey, FeedQuote>;
@@ -39,7 +45,8 @@ let stopTransport: (() => void) | null = null;
 let pumpStartedAtMs = 0;
 let recovering = false;
 let lastRebuildAtMs = 0;
-let lastErrorRecoverAtMs = 0;
+let rebuildAttempt = 0;
+let nextRebuildAllowedAtMs = 0;
 
 function notify() {
   listeners.forEach((fn) => fn());
@@ -64,6 +71,10 @@ function emitQuotes(next: Record<FeedKey, FeedQuote>) {
       notify();
     }
     return;
+  }
+  if (!recovering && nowMs >= nextRebuildAllowedAtMs && nowMs - lastRebuildAtMs >= REBUILD_BACKOFF_BASE_MS) {
+    rebuildAttempt = 0;
+    nextRebuildAllowedAtMs = 0;
   }
   state = {
     quotes: merged,
@@ -115,21 +126,28 @@ function startTransport(connection: Connection) {
 
 function rebuildTransport() {
   if (!activeConnection) return;
-  lastRebuildAtMs = Date.now();
+  const nowMs = Date.now();
+  const delayMs = rebuildBackoffMs(rebuildAttempt);
+  rebuildAttempt += 1;
+  lastRebuildAtMs = nowMs;
+  nextRebuildAllowedAtMs = nowMs + delayMs;
   startTransport(activeConnection);
 }
 
 async function runWatchdogRecovery(forceRebuild = false) {
   if (recovering || !activeConnection) return;
+  const nowMs = Date.now();
+  if (!forceRebuild && nowMs < nextRebuildAllowedAtMs) return;
   recovering = true;
   try {
     const prevReceivedAt = state.lastReceivedAt ?? 0;
     await pollOnce();
+    const afterMs = Date.now();
     const freshAfterPoll =
       state.lastReceivedAt !== null &&
       state.lastReceivedAt > prevReceivedAt &&
-      Date.now() - state.lastReceivedAt <= QUOTE_STALE_MS;
-    if ((!freshAfterPoll || forceRebuild) && Date.now() - lastRebuildAtMs >= WATCHDOG_CHECK_MS) {
+      afterMs - state.lastReceivedAt <= QUOTE_STALE_MS;
+    if (!freshAfterPoll || forceRebuild) {
       rebuildTransport();
     }
   } finally {
@@ -140,8 +158,7 @@ async function runWatchdogRecovery(forceRebuild = false) {
 async function onTransportError(err: unknown) {
   emitError(err);
   const nowMs = Date.now();
-  if (nowMs - lastErrorRecoverAtMs < ERROR_RECOVER_COOLDOWN_MS) return;
-  lastErrorRecoverAtMs = nowMs;
+  if (nowMs < nextRebuildAllowedAtMs) return;
   if (recovering || !activeConnection) return;
   recovering = true;
   try {
@@ -168,7 +185,8 @@ function ensurePump(connection: Connection): boolean {
   pumpEndpoint = connection.rpcEndpoint;
   pumpStartedAtMs = Date.now();
   lastRebuildAtMs = pumpStartedAtMs;
-  lastErrorRecoverAtMs = 0;
+  rebuildAttempt = 0;
+  nextRebuildAllowedAtMs = 0;
   recovering = false;
   state = initialState();
 
@@ -204,7 +222,8 @@ export function resetFeedsForTests() {
   pumpStartedAtMs = 0;
   recovering = false;
   lastRebuildAtMs = 0;
-  lastErrorRecoverAtMs = 0;
+  rebuildAttempt = 0;
+  nextRebuildAllowedAtMs = 0;
   state = initialState();
   listeners.clear();
 }
