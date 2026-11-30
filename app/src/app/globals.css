@@ -729,28 +729,9 @@ html[lang="zh-CN"] .section-title:not(:has([lang])) {
   text-align: left;
   position: relative;
 }
-.mh-tag-mask {
-  margin-top: 0.9rem;
-}
-.mh-name {
-  font-family: "Newsreader", "Noto Serif SC", "Songti SC", Georgia, serif;
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  color: var(--ink-strong);
-}
 .masthead .line-mask {
   display: block;
   padding: 0.15rem 0 0.12rem;
-}
-.masthead .mh-brand {
-  display: flex;
-  justify-content: flex-start;
-  align-items: center;
-  gap: 1.25rem;
-  font-size: clamp(48px, 6.4vw, 72px);
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  color: var(--ink-strong);
 }
 .mh-title {
   font-family: "Newsreader", "Noto Serif SC", "Songti SC", Georgia, serif;
@@ -770,15 +751,6 @@ html[lang="zh-CN"] .mh-title:not(:has([lang])) {
 .brand-word {
   font-family: "Newsreader", "Noto Serif SC", "Songti SC", Georgia, serif;
   letter-spacing: -0.01em;
-}
-.header-brand {
-  transition: opacity 220ms ease, transform 220ms ease, visibility 220ms;
-}
-[data-brand="hidden"] .header-brand {
-  opacity: 0;
-  visibility: hidden;
-  transform: translateY(-4px);
-  pointer-events: none;
 }
 
 .home-hero {
@@ -848,9 +820,6 @@ html[lang="zh-CN"] .home-kicker:not(:has([lang])) {
   }
   .home-hero .masthead {
     text-align: left;
-  }
-  .home-hero .mh-brand {
-    justify-content: flex-start;
   }
 }
 .home-prices {
@@ -1070,13 +1039,7 @@ html[lang="zh-CN"] .home-kicker:not(:has([lang])) {
   position: relative;
 }
 
-/* Entrance choreography — unified fast cadence */
-@keyframes nav-in {
-  from { opacity: 0; transform: translateY(-10px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-html.js .nav-in { animation: nav-in 0.32s cubic-bezier(0.16, 1, 0.3, 1) both; }
-
+/* Entrance choreography — dual-tier full/lite homepage intro */
 .line-mask {
   display: inline-block;
   overflow: visible;
@@ -1086,40 +1049,212 @@ html.js .nav-in { animation: nav-in 0.32s cubic-bezier(0.16, 1, 0.3, 1) both; }
   display: inline-block;
 }
 
-/* Homepage first-load intro. `html.intro` is added by the head script only when JS runs on "/"
-   with reduced-motion off (see src/lib/intro.ts); without it everything renders statically.
-   Only transform/opacity animate with `backwards` fill, leaving zero post-animation state. */
-@keyframes intro-mask-up {
-  from { transform: translateY(115%); }
-  to { transform: none; }
+/* Lift main's stacking context during full intro so .intro-curtain (55) and
+   .intro-wordmark-wrap (56) sit above header (40) and below .noise (60). */
+html.intro-full main {
+  z-index: auto;
 }
-@keyframes intro-fade {
-  from { opacity: 0; }
-  to { opacity: 1; }
+
+.intro-stage {
+  display: none;
+  pointer-events: none;
 }
-@keyframes intro-rise {
-  from { opacity: 0; transform: translateY(10px); }
+html.intro-full .intro-stage {
+  display: block;
+}
+.intro-curtain {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  background-color: #000000;
+  pointer-events: none;
+  contain: strict;
+}
+[data-theme="light"] .intro-curtain {
+  background-color: #f4f4f6;
+}
+.intro-wordmark-wrap {
+  position: fixed;
+  inset: 0;
+  z-index: 56;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  user-select: none;
+}
+.intro-wordmark {
+  display: inline-block;
+  font-family: "Newsreader", "Noto Serif SC", "Songti SC", Georgia, serif;
+  font-weight: 600;
+  font-size: clamp(54px, 7.5vw, 108px);
+  line-height: 1.555556;
+  letter-spacing: -0.01em;
+  color: #ffffff;
+  white-space: nowrap;
+  transform-origin: 50% 50%;
+  backface-visibility: hidden;
+}
+[data-theme="light"] .intro-wordmark {
+  color: #09090b;
+}
+.intro-wordmark-glyph {
+  display: block;
+  backface-visibility: hidden;
+}
+
+@keyframes intro-curtain-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: none; }
+}
+@keyframes intro-word-in {
+  from { opacity: 0; transform: translate3d(0, 8px, 0); }
   to { opacity: 1; transform: none; }
 }
-html.intro .masthead .line-mask { clip-path: inset(0 -100vmax); }
-html.intro .masthead .line-inner {
-  animation: intro-mask-up 550ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
-  will-change: transform;
+@keyframes intro-word-fallback-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: none; }
 }
-html.intro .intro-fade { animation: intro-fade 200ms ease backwards; }
-html.intro .intro-rise { animation: intro-rise 400ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
+@keyframes intro-opacity-in {
+  from { opacity: 0; transform: none; }
+  to { opacity: 1; transform: none; }
+}
+@keyframes intro-line-full {
+  from { opacity: 0; transform: translate3d(0, 108%, 0); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes intro-line-lite {
+  from { opacity: 0; transform: translate3d(0, 104%, 0); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes intro-rise-5 {
+  from { opacity: 0; transform: translate3d(0, 5px, 0); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes intro-rise-6 {
+  from { opacity: 0; transform: translate3d(0, 6px, 0); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes intro-rise-8 {
+  from { opacity: 0; transform: translate3d(0, 8px, 0); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes intro-rise-10 {
+  from { opacity: 0; transform: translate3d(0, 10px, 0); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes intro-rise-12 {
+  from { opacity: 0; transform: translate3d(0, 12px, 0); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes intro-rise-14 {
+  from { opacity: 0; transform: translate3d(0, 14px, 0); }
+  to { opacity: 1; transform: none; }
+}
 
-@keyframes panel-in {
-  from { opacity: 0; transform: translateY(10px); }
-  to { opacity: 1; transform: translateY(0); }
+html.intro .masthead .line-mask {
+  clip-path: inset(0 -100vmax);
 }
-.panel-in { animation: panel-in 0.45s cubic-bezier(0.16, 1, 0.3, 1) 0.12s both; }
 
-@keyframes rise-in {
-  from { opacity: 0; transform: translateY(10px); }
-  to { opacity: 1; transform: translateY(0); }
+/* Full tier (hard load on "/") */
+html.intro-full .intro-curtain {
+  animation: intro-curtain-out 460ms cubic-bezier(0.4, 0, 0.2, 1) 560ms forwards;
+  will-change: opacity;
 }
-.rise-in { animation: rise-in 0.4s cubic-bezier(0.16, 1, 0.3, 1) both; }
+html.intro-full .intro-wordmark-glyph {
+  animation: intro-word-in 260ms cubic-bezier(0.22, 0.8, 0.3, 1) 0ms backwards;
+  will-change: transform, opacity;
+}
+html.intro-full .intro-wordmark {
+  will-change: transform, opacity;
+}
+html.intro-full .intro-stage:not(.intro-stage--hydrated):not([data-intro-flight="1"]) .intro-wordmark {
+  animation: intro-word-fallback-out 100ms cubic-bezier(0, 0, 1, 1) 1060ms forwards;
+}
+html.intro-full .app-header nav,
+html.intro-full .app-header > div > div:last-child {
+  animation: intro-opacity-in 280ms cubic-bezier(0.22, 1, 0.36, 1) 780ms backwards;
+  will-change: opacity;
+}
+html.intro-full .header-brand svg {
+  animation: intro-opacity-in 260ms cubic-bezier(0.22, 1, 0.36, 1) 760ms backwards;
+  will-change: opacity;
+}
+@media (min-width: 640px) {
+  html.intro-full .header-brand svg {
+    animation: intro-opacity-in 220ms cubic-bezier(0.22, 1, 0.36, 1) 940ms backwards;
+  }
+  html.intro-full .header-brand .brand-word {
+    animation: intro-opacity-in 100ms cubic-bezier(0, 0, 1, 1) 1040ms backwards;
+    will-change: opacity;
+  }
+}
+html.intro-full #masthead .intro-badge {
+  animation: intro-rise-6 260ms cubic-bezier(0.22, 0.8, 0.3, 1) 820ms backwards;
+  will-change: transform, opacity;
+}
+html.intro-full #masthead h1 .line-mask:nth-child(1) .line-inner {
+  animation: intro-line-full 520ms cubic-bezier(0.22, 0.8, 0.3, 1) 870ms backwards;
+  will-change: transform, opacity;
+}
+html.intro-full #masthead h1 .line-mask:nth-child(2) .line-inner {
+  animation: intro-line-full 520ms cubic-bezier(0.22, 0.8, 0.3, 1) 935ms backwards;
+  will-change: transform, opacity;
+}
+html.intro-full .home-sub.intro-sub {
+  animation: intro-rise-12 420ms cubic-bezier(0.22, 0.8, 0.3, 1) 1020ms backwards;
+  will-change: transform, opacity;
+}
+html.intro-full .intro-cta {
+  animation: intro-rise-12 420ms cubic-bezier(0.22, 0.8, 0.3, 1) 1090ms backwards;
+  will-change: transform, opacity;
+}
+html.intro-full .home-prices {
+  animation: intro-rise-14 460ms cubic-bezier(0.16, 1, 0.3, 1) 960ms backwards;
+  will-change: transform, opacity;
+}
+html.intro-full .intro-live-head {
+  animation: intro-rise-10 380ms cubic-bezier(0.16, 1, 0.3, 1) 1160ms backwards;
+  will-change: transform, opacity;
+}
+html.intro-full .intro-live-body {
+  animation: intro-rise-12 400ms cubic-bezier(0.16, 1, 0.3, 1) 1220ms backwards;
+  will-change: transform, opacity;
+}
+
+/* Lite tier (in-app navigation returning to "/") */
+html.intro-lite #masthead .intro-badge {
+  animation: intro-rise-5 220ms cubic-bezier(0.22, 0.8, 0.3, 1) 0ms backwards;
+  will-change: transform, opacity;
+}
+html.intro-lite #masthead h1 .line-mask:nth-child(1) .line-inner {
+  animation: intro-line-lite 420ms cubic-bezier(0.22, 0.8, 0.3, 1) 30ms backwards;
+  will-change: transform, opacity;
+}
+html.intro-lite #masthead h1 .line-mask:nth-child(2) .line-inner {
+  animation: intro-line-lite 420ms cubic-bezier(0.22, 0.8, 0.3, 1) 85ms backwards;
+  will-change: transform, opacity;
+}
+html.intro-lite .home-sub.intro-sub {
+  animation: intro-rise-10 340ms cubic-bezier(0.22, 0.8, 0.3, 1) 140ms backwards;
+  will-change: transform, opacity;
+}
+html.intro-lite .intro-cta {
+  animation: intro-rise-10 340ms cubic-bezier(0.22, 0.8, 0.3, 1) 195ms backwards;
+  will-change: transform, opacity;
+}
+html.intro-lite .home-prices {
+  animation: intro-rise-10 380ms cubic-bezier(0.16, 1, 0.3, 1) 90ms backwards;
+  will-change: transform, opacity;
+}
+html.intro-lite .intro-live-head {
+  animation: intro-rise-8 320ms cubic-bezier(0.16, 1, 0.3, 1) 230ms backwards;
+  will-change: transform, opacity;
+}
+html.intro-lite .intro-live-body {
+  animation: intro-rise-10 340ms cubic-bezier(0.16, 1, 0.3, 1) 270ms backwards;
+  will-change: transform, opacity;
+}
 
 @keyframes enter-up {
   from { opacity: 0; transform: translateY(12px); }
@@ -1225,11 +1360,39 @@ input[type="range"]:active::-moz-range-thumb {
 .band-grid > div:nth-child(4) { animation-delay: 150ms; }
 
 @media (prefers-reduced-motion: reduce) {
+  .intro-stage {
+    display: none !important;
+  }
   .flash-up, .flash-down, .tick, .toast-in, .live-dot, .fade-in,
-  .sk::after, html.js .nav-in, .panel-in, .rise-in, .enter-up, .enter-side,
-  .row-in, .alert-pulse, .pulse-ring, .draw-line, .band-grid > div, .pop-num,
-  html.intro .masthead .line-inner, html.intro .intro-fade, html.intro .intro-rise {
+  .sk::after, .enter-up, .enter-side,
+  .row-in, .alert-pulse, .pulse-ring, .draw-line, .band-grid > div, .pop-num {
     animation: none;
+  }
+  html.intro-full .intro-curtain,
+  html.intro-full .intro-wordmark,
+  html.intro-full .intro-wordmark-glyph,
+  html.intro-full .app-header nav,
+  html.intro-full .app-header > div > div:last-child,
+  html.intro-full .header-brand svg,
+  html.intro-full .header-brand .brand-word,
+  html.intro-full #masthead .intro-badge,
+  html.intro-full #masthead h1 .line-inner,
+  html.intro-full .home-sub.intro-sub,
+  html.intro-full .intro-cta,
+  html.intro-full .home-prices,
+  html.intro-full .intro-live-head,
+  html.intro-full .intro-live-body,
+  html.intro-lite #masthead .intro-badge,
+  html.intro-lite #masthead h1 .line-inner,
+  html.intro-lite .home-sub.intro-sub,
+  html.intro-lite .intro-cta,
+  html.intro-lite .home-prices,
+  html.intro-lite .intro-live-head,
+  html.intro-lite .intro-live-body {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+    will-change: auto !important;
   }
   .home-fin-track {
     animation: none;

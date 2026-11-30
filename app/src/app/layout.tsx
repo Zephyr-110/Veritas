@@ -22,18 +22,24 @@ export const metadata: Metadata = {
   icons: { icon: "/favicon.svg" },
 };
 
+const THEME_HEAD_SCRIPT =
+  "try{var t=localStorage.getItem('veritas-theme');if(t==='light'||t==='dark'){document.documentElement.dataset.theme=t;document.documentElement.style.colorScheme=t}}catch(e){}";
+const LOCALE_HEAD_SCRIPT =
+  "try{var q=new URLSearchParams(location.search).get('lang');var s=localStorage.getItem('veritas.locale');var l=(q==='en'||q==='zh')?q:(s==='en'||s==='zh')?s:(/^zh\\b/i.test(navigator.language||'')?'zh':'en');document.documentElement.lang=l==='zh'?'zh-CN':'en';document.documentElement.dataset.locale=l}catch(e){}";
+
 export default function RootLayout({ children }: { children: ReactNode }) {
+  const headScript = [THEME_HEAD_SCRIPT, LOCALE_HEAD_SCRIPT, INTRO_HEAD_SCRIPT].join("");
   return (
     <html lang="en" data-theme="dark" suppressHydrationWarning>
       <head>
-        <script
-          dangerouslySetInnerHTML={{
-            __html:
-              "try{var t=localStorage.getItem('veritas-theme');if(t==='light'||t==='dark'){document.documentElement.dataset.theme=t;document.documentElement.style.colorScheme=t}}catch(e){}" +
-              "try{var q=new URLSearchParams(location.search).get('lang');var s=localStorage.getItem('veritas.locale');var l=(q==='en'||q==='zh')?q:(s==='en'||s==='zh')?s:(/^zh\\b/i.test(navigator.language||'')?'zh':'en');document.documentElement.lang=l==='zh'?'zh-CN':'en';document.documentElement.dataset.locale=l}catch(e){}" +
-              INTRO_HEAD_SCRIPT,
-          }}
+        <link
+          rel="preload"
+          href="/fonts/newsreader/newsreader-latin-600-normal.woff2"
+          as="font"
+          type="font/woff2"
+          crossOrigin="anonymous"
         />
+        <script dangerouslySetInnerHTML={{ __html: headScript }} />
       </head>
       <body className="relative font-sans antialiased">
         <Ambience />

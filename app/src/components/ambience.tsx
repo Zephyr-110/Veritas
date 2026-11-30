@@ -55,7 +55,9 @@ export function Ambience() {
     let particles: Particle[] = [];
     const ripples: Ripple[] = [];
     let frame = 0;
-    let running = true;
+    let running = false;
+
+    const isIntroActive = () => document.documentElement.classList.contains("intro");
 
     const buildParticles = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -281,21 +283,51 @@ export function Ambience() {
       frame = requestAnimationFrame(tick);
     };
 
+    const startLoop = () => {
+      if (running || reducedMotion || document.hidden || isIntroActive()) return;
+      running = true;
+      frame = requestAnimationFrame(tick);
+    };
+
+    const stopLoop = () => {
+      if (!running) return;
+      running = false;
+      cancelAnimationFrame(frame);
+    };
+
+    const onResize = () => {
+      buildParticles();
+      if (reducedMotion || !running) renderFrame(performance.now(), false);
+    };
+
     buildParticles();
+    renderFrame(performance.now(), false);
 
-    const themeObs = new MutationObserver(() => {
-      isLight = document.documentElement.dataset.theme === "light";
-      if (reducedMotion) renderFrame(performance.now(), false);
+    const attrObs = new MutationObserver(() => {
+      const nextLight = document.documentElement.dataset.theme === "light";
+      if (nextLight !== isLight) {
+        isLight = nextLight;
+        if (reducedMotion || !running) renderFrame(performance.now(), false);
+      }
+      if (!reducedMotion) {
+        if (isIntroActive()) {
+          stopLoop();
+        } else {
+          startLoop();
+        }
+      }
     });
-    themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    attrObs.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "class"],
+    });
 
-    window.addEventListener("resize", buildParticles);
+    window.addEventListener("resize", onResize);
 
     if (reducedMotion) {
-      renderFrame(performance.now(), false);
       return () => {
-        themeObs.disconnect();
-        window.removeEventListener("resize", buildParticles);
+        attrObs.disconnect();
+        window.removeEventListener("resize", onResize);
       };
     }
 
@@ -306,21 +338,18 @@ export function Ambience() {
 
     const onVis = () => {
       if (document.hidden) {
-        running = false;
-        cancelAnimationFrame(frame);
-      } else if (!running) {
-        running = true;
-        frame = requestAnimationFrame(tick);
+        stopLoop();
+      } else {
+        startLoop();
       }
     };
     document.addEventListener("visibilitychange", onVis);
-    frame = requestAnimationFrame(tick);
+    startLoop();
 
     return () => {
-      running = false;
-      cancelAnimationFrame(frame);
-      themeObs.disconnect();
-      window.removeEventListener("resize", buildParticles);
+      stopLoop();
+      attrObs.disconnect();
+      window.removeEventListener("resize", onResize);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerleave", onPointerLeave);
       window.removeEventListener("pointerdown", onPointerDown);

@@ -1,0 +1,260 @@
+"use client";
+
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { INTRO_FULL_CLASS, INTRO_T0_ATTR, armReturnIntro } from "@/lib/intro";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+const WORDMARK_FLIGHT_START_MS = 520;
+const WORDMARK_FLIGHT_DUR_MS = 580;
+const WORDMARK_FLIGHT_END_MS = 1100;
+const WORDMARK_HANDOFF_START_MS = 1060;
+const WORDMARK_HANDOFF_DUR_MS = 100;
+const WORDMARK_HANDOFF_END_MS = 1160;
+const WORDMARK_MOBILE_DUR_MS = 380;
+const WORDMARK_MOBILE_END_MS = 900;
+const CURTAIN_END_MS = 1020;
+
+const FLIGHT_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
+const LINEAR_EASING = "cubic-bezier(0, 0, 1, 1)";
+
+function readAnimElapsedMs(el: Element | null): number | null {
+  if (!el || typeof el.getAnimations !== "function") return null;
+  const anim = el.getAnimations()[0];
+  if (!anim || anim.currentTime == null) return null;
+  const raw = anim.currentTime;
+  const ms = typeof raw === "number" ? raw : Number((raw as CSSUnitValue).value);
+  return Number.isFinite(ms) && ms >= 0 ? ms : null;
+}
+
+function measureElapsedMs(curtainEl: Element | null): number {
+  const fromAnim = readAnimElapsedMs(curtainEl);
+  if (fromAnim !== null) return fromAnim;
+  const raw = document.documentElement.getAttribute(INTRO_T0_ATTR);
+  const t0 = raw != null ? Number(raw) : NaN;
+  return Number.isFinite(t0) ? Math.max(0, performance.now() - t0) : 0;
+}
+
+/**
+ * Full-tier first-load curtain + Newsreader 600 "Veritas" wordmark FLIP flight.
+ * Rendered in SSR HTML as `display: none` by default and revealed at frame 0 only
+ * when `<head>` arms `html.intro-full`. Also arms the lite tier on SPA returns to "/"
+ * before sibling data rows (`PricePanel`, `MarketTable`) run their layout effects.
+ */
+export function HomeIntroStage() {
+  const [done, setDone] = useState(false);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const curtainRef = useRef<HTMLDivElement>(null);
+  const wordmarkRef = useRef<HTMLSpanElement>(null);
+
+  useIsomorphicLayoutEffect(() => {
+    const root = document.documentElement;
+    if (!root.classList.contains(INTRO_FULL_CLASS)) {
+      armReturnIntro();
+      setDone(true);
+      return;
+    }
+
+    if (
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      setDone(true);
+      return;
+    }
+
+    const stageEl = stageRef.current;
+    const curtainEl = curtainRef.current;
+    const wordmarkEl = wordmarkRef.current;
+    if (!stageEl || !wordmarkEl) {
+      setDone(true);
+      return;
+    }
+
+    let cancelled = false;
+    const timers: number[] = [];
+    const anims: Animation[] = [];
+
+    const scheduleTimer = (fn: () => void, ms: number) => {
+      const id = window.setTimeout(fn, Math.max(0, Math.ceil(ms)));
+      timers.push(id);
+      return id;
+    };
+
+    const finishStage = () => {
+      if (!cancelled) setDone(true);
+    };
+
+    // If the pre-hydration head script already scheduled the compositor FLIP flight,
+    // adopt its handle so we unmount cleanly when it finishes without restarting it.
+    const existingFlight = window.__veritasIntroFlight;
+    if (existingFlight) {
+      stageEl.classList.add("intro-stage--hydrated");
+      if (existingFlight.done || stageEl.style.display === "none") {
+        setDone(true);
+        return;
+      }
+      const elapsed = measureElapsedMs(curtainEl);
+      if (existingFlight.doneAt > CURTAIN_END_MS && existingFlight.anims.length) {
+        void Promise.allSettled(existingFlight.anims.map((a) => a.finished)).then(finishStage);
+      }
+      scheduleTimer(finishStage, Math.max(0, existingFlight.doneAt - elapsed + 40));
+      return () => {
+        cancelled = true;
+        timers.forEach((id) => window.clearTimeout(id));
+        existingFlight.timers.forEach((id) => window.clearTimeout(id));
+        existingFlight.anims.forEach((a) => {
+          try {
+            a.cancel();
+          } catch {
+            /* ignore */
+          }
+        });
+        delete window.__veritasIntroFlight;
+      };
+    }
+
+    const startFlight = () => {
+      if (cancelled) return;
+      // Batch all layout reads before issuing WAAPI writes to prevent layout thrashing.
+      const startRect = wordmarkEl.getBoundingClientRect();
+      const targetEl = document.querySelector(".header-brand .brand-word");
+      const targetRect = targetEl ? targetEl.getBoundingClientRect() : null;
+      const elapsed = measureElapsedMs(curtainEl);
+
+      stageEl.classList.add("intro-stage--hydrated");
+
+      const canAnimate = typeof wordmarkEl.animate === "function";
+      const hasTarget = Boolean(
+        targetRect && targetRect.width > 0 && targetRect.height > 0 && startRect.width > 0
+      );
+
+      if (hasTarget && targetRect) {
+        if (elapsed >= WORDMARK_HANDOFF_START_MS) {
+          finishStage();
+          return;
+        }
+        if (!canAnimate) {
+          scheduleTimer(finishStage, WORDMARK_HANDOFF_END_MS - elapsed);
+          return;
+        }
+
+        const scale = targetRect.width / startRect.width;
+        const dx =
+          targetRect.left + targetRect.width / 2 - (startRect.left + startRect.width / 2);
+        const dy =
+          targetRect.top + targetRect.height / 2 - (startRect.top + startRect.height / 2);
+        const endTransform = `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
+
+        const flightDelay = Math.max(0, WORDMARK_FLIGHT_START_MS - elapsed);
+        const flightDuration =
+          elapsed <= WORDMARK_FLIGHT_START_MS
+            ? WORDMARK_FLIGHT_DUR_MS
+            : Math.max(180, WORDMARK_FLIGHT_END_MS - elapsed);
+        const fadeDelay = Math.max(
+          flightDelay + flightDuration - 40,
+          WORDMARK_HANDOFF_START_MS - elapsed
+        );
+
+        const flightAnim = wordmarkEl.animate(
+          [
+            { transform: "translate3d(0, 0, 0) scale(1)" },
+            { transform: endTransform },
+          ],
+          {
+            delay: flightDelay,
+            duration: flightDuration,
+            easing: FLIGHT_EASING,
+            fill: "forwards",
+          }
+        );
+        const fadeAnim = wordmarkEl.animate(
+          [{ opacity: 1 }, { opacity: 0 }],
+          {
+            delay: fadeDelay,
+            duration: WORDMARK_HANDOFF_DUR_MS,
+            easing: LINEAR_EASING,
+            fill: "forwards",
+          }
+        );
+        anims.push(flightAnim, fadeAnim);
+
+        void fadeAnim.finished.then(finishStage, () => undefined);
+        scheduleTimer(finishStage, Math.max(fadeDelay + WORDMARK_HANDOFF_DUR_MS + 60, CURTAIN_END_MS - elapsed + 60));
+      } else {
+        if (elapsed >= CURTAIN_END_MS) {
+          finishStage();
+          return;
+        }
+        if (canAnimate && elapsed < WORDMARK_MOBILE_END_MS) {
+          const exitDelay = Math.max(0, WORDMARK_FLIGHT_START_MS - elapsed);
+          const exitDuration =
+            elapsed <= WORDMARK_FLIGHT_START_MS
+              ? WORDMARK_MOBILE_DUR_MS
+              : Math.max(150, WORDMARK_MOBILE_END_MS - elapsed);
+          const exitAnim = wordmarkEl.animate(
+            [
+              { opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" },
+              { opacity: 0, transform: "translate3d(0, -18px, 0) scale(0.92)" },
+            ],
+            {
+              delay: exitDelay,
+              duration: exitDuration,
+              easing: FLIGHT_EASING,
+              fill: "forwards",
+            }
+          );
+          anims.push(exitAnim);
+        }
+        // Unmount at 1020ms after curtain finishes fading out.
+        scheduleTimer(finishStage, CURTAIN_END_MS - elapsed);
+      }
+    };
+
+    const initialElapsed = measureElapsedMs(curtainEl);
+    const fontLoaded =
+      typeof document.fonts === "undefined" ||
+      typeof document.fonts.check !== "function" ||
+      document.fonts.check('600 18px "Newsreader"');
+
+    if (fontLoaded || initialElapsed >= 440) {
+      startFlight();
+    } else {
+      stageEl.classList.add("intro-stage--hydrated");
+      let started = false;
+      const runOnce = () => {
+        if (started || cancelled) return;
+        started = true;
+        startFlight();
+      };
+      scheduleTimer(runOnce, Math.max(0, 460 - initialElapsed));
+      void document.fonts.load('600 18px "Newsreader"').then(runOnce, runOnce);
+    }
+
+    return () => {
+      cancelled = true;
+      timers.forEach((id) => window.clearTimeout(id));
+      anims.forEach((a) => {
+        try {
+          a.cancel();
+        } catch {
+          /* ignore */
+        }
+      });
+      stageEl.classList.remove("intro-stage--hydrated");
+    };
+  }, []);
+
+  if (done) return null;
+
+  return (
+    <div ref={stageRef} className="intro-stage" aria-hidden="true" suppressHydrationWarning>
+      <div ref={curtainRef} className="intro-curtain" />
+      <div className="intro-wordmark-wrap">
+        <span ref={wordmarkRef} className="intro-wordmark">
+          <span className="intro-wordmark-glyph">Veritas</span>
+        </span>
+      </div>
+    </div>
+  );
+}

@@ -11,7 +11,7 @@ import { useFeeds } from "@/hooks/use-feeds";
 import { useNow } from "@/hooks/use-now";
 import { AssetBadge } from "./asset-badge";
 import { Button, cx, onSpot, StableText } from "./ui";
-import { PricePanelSkeleton } from "./skeletons";
+import { PricePanelSkeletonContent } from "./skeletons";
 import { PriceAge } from "./price-age";
 
 export const FEED_DISPLAY_NAMES: Partial<Record<FeedKey, string>> = {
@@ -158,114 +158,118 @@ export function PricePanel() {
     playIntroCascade("prices", listRef.current.querySelectorAll(".home-prices-row"));
   }, [ready, visible.length]);
 
-  if (!ready) return <PricePanelSkeleton />;
-
-  if (!visible.length) {
-    return (
-      <aside onMouseMove={onSpot} className="surface home-prices panel-float">
-        <div className="home-prices-head">
-          <span className="home-kicker flex items-center gap-2">
-            <span className="h-1.5 w-1.5 rounded-full bg-[var(--warn)]" />
-            <StableText k="home.prices" />
-          </span>
-          <span className="text-xs text-[var(--ink-3)]">
-            <StableText k="home.pricesSrc" align="end" />
-          </span>
-        </div>
-        <div className="stack-3 px-4 py-5">
-          <p className="py-3 text-sm text-zinc-400">
-            <StableText k="freshness.feedUnavailable" block />
-          </p>
-          <div>
-            <Button type="button" tone="secondary" className="h-8 px-3 text-xs" onClick={() => void retry()}>
-              <StableText k="common.retry" align="center" />
-            </Button>
-          </div>
-        </div>
-      </aside>
-    );
-  }
-
   return (
-    <aside onMouseMove={onSpot} className="surface home-prices panel-float">
-      <div className="home-prices-head">
-        <span className="home-kicker flex items-center gap-2">
-          <span
-            className={cx(
-              "h-1.5 w-1.5 rounded-full",
-              error || anyStale ? "bg-[var(--warn)]" : "live-dot bg-[var(--yes)]"
-            )}
-          />
-          <StableText k="home.prices" />
-        </span>
-        <span className="text-[11px] text-[var(--ink-3)]">
-          <StableText k="home.pricesSrc" align="end" />
-        </span>
-      </div>
-      <div ref={listRef}>
-        {visible.map((feed) => {
-          const q = quotes[feed.key];
-          const stale = isQuoteStale(q, nowMs);
-          const fullName = FEED_DISPLAY_NAMES[feed.key];
-          const spark = sparklines[feed.key];
-          const changeTone =
-            spark?.changePct == null || Math.abs(spark.changePct) < 0.005
-              ? "text-[var(--ink-3)]"
-              : spark.changePct > 0
-                ? "text-[var(--yes)]"
-                : "text-[var(--no)]";
-
-          return (
-            <div key={feed.key} className="home-prices-row">
-              <div className="home-prices-id">
-                <AssetBadge feedKey={feed.key} symbol={feed.symbol} size="md" />
-                <div className="min-w-0">
-                  {fullName ? (
-                    <>
-                      <div className="home-prices-name truncate">{fullName}</div>
-                      <div className="home-prices-code truncate">{feed.symbol}</div>
-                    </>
-                  ) : (
-                    <div className="home-prices-code-only truncate">{feed.symbol}</div>
-                  )}
-                </div>
-              </div>
-              <div className="home-prices-spark">
-                {spark ? (
-                  <MiniSparkline points={spark.points} changePct={spark.changePct} />
-                ) : (
-                  <svg width={64} height={22} viewBox="0 0 64 22" aria-hidden="true" className="block">
-                    <line x1={0} x2={64} y1={11} y2={11} stroke="var(--hair)" strokeDasharray="2 3" />
-                  </svg>
-                )}
-              </div>
-              <div className="home-prices-quote">
-                {stale ? (
-                  <span
-                    className="home-prices-value text-xs font-medium text-[var(--warn)]"
-                    data-quote-stale="true"
-                  >
-                    <StableText k="quotes.stale" align="end" />
-                  </span>
-                ) : (
-                  <PriceValue value={q.price as number} />
-                )}
-                <div className="home-prices-sub">
-                  {spark?.changePct != null ? (
-                    <span className={cx("num text-[11px] font-medium", changeTone)}>
-                      {formatChangePct(spark.changePct)}
-                    </span>
-                  ) : null}
-                  <PriceAge
-                    publishTime={q.publishTime}
-                    className="text-right text-[10px] opacity-75"
-                  />
-                </div>
-              </div>
+    <aside
+      onMouseMove={onSpot}
+      className="surface home-prices panel-float"
+      aria-hidden={!ready || undefined}
+    >
+      {!ready ? (
+        <PricePanelSkeletonContent />
+      ) : !visible.length ? (
+        <>
+          <div className="home-prices-head">
+            <span className="home-kicker flex items-center gap-2">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--warn)]" />
+              <StableText k="home.prices" />
+            </span>
+            <span className="text-xs text-[var(--ink-3)]">
+              <StableText k="home.pricesSrc" align="end" />
+            </span>
+          </div>
+          <div className="stack-3 px-4 py-5">
+            <p className="py-3 text-sm text-zinc-400">
+              <StableText k="freshness.feedUnavailable" block />
+            </p>
+            <div>
+              <Button type="button" tone="secondary" className="h-8 px-3 text-xs" onClick={() => void retry()}>
+                <StableText k="common.retry" align="center" />
+              </Button>
             </div>
-          );
-        })}
-      </div>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="home-prices-head">
+            <span className="home-kicker flex items-center gap-2">
+              <span
+                className={cx(
+                  "h-1.5 w-1.5 rounded-full",
+                  error || anyStale ? "bg-[var(--warn)]" : "live-dot bg-[var(--yes)]"
+                )}
+              />
+              <StableText k="home.prices" />
+            </span>
+            <span className="text-[11px] text-[var(--ink-3)]">
+              <StableText k="home.pricesSrc" align="end" />
+            </span>
+          </div>
+          <div ref={listRef}>
+            {visible.map((feed) => {
+              const q = quotes[feed.key];
+              const stale = isQuoteStale(q, nowMs);
+              const fullName = FEED_DISPLAY_NAMES[feed.key];
+              const spark = sparklines[feed.key];
+              const changeTone =
+                spark?.changePct == null || Math.abs(spark.changePct) < 0.005
+                  ? "text-[var(--ink-3)]"
+                  : spark.changePct > 0
+                    ? "text-[var(--yes)]"
+                    : "text-[var(--no)]";
+
+              return (
+                <div key={feed.key} className="home-prices-row">
+                  <div className="home-prices-id">
+                    <AssetBadge feedKey={feed.key} symbol={feed.symbol} size="md" />
+                    <div className="min-w-0">
+                      {fullName ? (
+                        <>
+                          <div className="home-prices-name truncate">{fullName}</div>
+                          <div className="home-prices-code truncate">{feed.symbol}</div>
+                        </>
+                      ) : (
+                        <div className="home-prices-code-only truncate">{feed.symbol}</div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="home-prices-spark">
+                    {spark ? (
+                      <MiniSparkline points={spark.points} changePct={spark.changePct} />
+                    ) : (
+                      <svg width={64} height={22} viewBox="0 0 64 22" aria-hidden="true" className="block">
+                        <line x1={0} x2={64} y1={11} y2={11} stroke="var(--hair)" strokeDasharray="2 3" />
+                      </svg>
+                    )}
+                  </div>
+                  <div className="home-prices-quote">
+                    {stale ? (
+                      <span
+                        className="home-prices-value text-xs font-medium text-[var(--warn)]"
+                        data-quote-stale="true"
+                      >
+                        <StableText k="quotes.stale" align="end" />
+                      </span>
+                    ) : (
+                      <PriceValue value={q.price as number} />
+                    )}
+                    <div className="home-prices-sub">
+                      {spark?.changePct != null ? (
+                        <span className={cx("num text-[11px] font-medium", changeTone)}>
+                          {formatChangePct(spark.changePct)}
+                        </span>
+                      ) : null}
+                      <PriceAge
+                        publishTime={q.publishTime}
+                        className="text-right text-[10px] opacity-75"
+                      />
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
     </aside>
   );
 }

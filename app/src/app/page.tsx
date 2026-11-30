@@ -12,6 +12,7 @@ import {
 import { localizeError } from "@/lib/errors";
 import { ORACLE_CENSUS_URL } from "@/lib/constants";
 import { DemoVideo } from "@/components/demo-video";
+import { HomeIntroStage } from "@/components/home-intro-stage";
 import { PricePanel } from "@/components/price-tape";
 import { MarketTable } from "@/components/market-table";
 import { MarketCard } from "@/components/market-card";
@@ -41,7 +42,7 @@ export default function HomePage() {
   const mountedNow = now > 0;
 
   useEffect(() => {
-    releaseIntroWhenDone(rootRef.current);
+    return releaseIntroWhenDone(rootRef.current);
   }, []);
 
   const live = useMemo(
@@ -99,11 +100,12 @@ export default function HomePage() {
 
   return (
     <div ref={rootRef} className="relative">
+      <HomeIntroStage />
       <section className="home-hero">
         <div className="home-hero-grid">
           <div className="hero-left">
             <div id="masthead" className="masthead">
-              <div className="intro-fade flex items-center justify-start gap-2 text-[12px] font-medium tracking-[0.12em] text-zinc-400">
+              <div className="intro-badge flex items-center justify-start gap-2 text-[12px] font-medium tracking-[0.12em] text-zinc-400">
                 <span className="live-dot h-1.5 w-1.5 rounded-full bg-[var(--yes)]" />
                 <StableText k="home.badge" />
               </div>
@@ -114,14 +116,14 @@ export default function HomePage() {
                   </span>
                 </span>
                 <span className="line-mask">
-                  <span className="line-inner mh-title" style={{ animationDelay: "70ms" }}>
+                  <span className="line-inner mh-title">
                     <StableText k="home.titleB" align="start" />
                   </span>
                 </span>
               </h1>
             </div>
             <div className="mt-6 flex flex-col items-start">
-              <p className="home-sub intro-rise text-left" style={{ animationDelay: "110ms" }}>
+              <p className="home-sub intro-sub text-left">
                 <span className="grid justify-items-start text-left" data-stable="true">
                   <span
                     aria-hidden="true"
@@ -138,10 +140,7 @@ export default function HomePage() {
                   </span>
                 </span>
               </p>
-              <div
-                className="intro-rise mt-7 flex flex-wrap justify-start gap-3"
-                style={{ animationDelay: "170ms" }}
-              >
+              <div className="intro-cta mt-7 flex flex-wrap justify-start gap-3">
                 <Link href="/markets">
                   <Button type="button" className="h-11 px-6">
                     <StableText k="home.cta" align="center" />
@@ -192,7 +191,7 @@ export default function HomePage() {
       </section>
 
       <section className="home-section">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="intro-live-head flex flex-wrap items-center justify-between gap-3">
           <h2 className="home-kicker flex items-center gap-2">
             <span className="live-dot h-1.5 w-1.5 rounded-full bg-[var(--yes)]" />
             <StableText k="home.live" />
@@ -204,7 +203,7 @@ export default function HomePage() {
             onRefresh={() => void reload()}
           />
         </div>
-        <div className="mt-5">
+        <div className="intro-live-body mt-5">
           {error && !live.length ? (
             <div className="surface flex flex-wrap items-center gap-3 p-5 text-[15px] text-zinc-400">
               <span>{t("markets.loadError", { error: localizeError(error) })}</span>

@@ -1382,10 +1382,6 @@ export function Header() {
     };
   }, [connection, settings.rpcUrl]);
 
-  useEffect(() => {
-    delete document.documentElement.dataset.brand;
-  }, [pathname]);
-
   const nav = [
     { href: "/markets", key: "nav.markets" as const },
     { href: "/create", key: "nav.create" as const },
@@ -1403,7 +1399,7 @@ export function Header() {
   );
 
   return (
-    <header className="app-header nav-in sticky top-0 z-40">
+    <header className="app-header sticky top-0 z-40">
       <div className="page-width relative mx-auto flex h-14 min-w-0 items-center justify-between gap-2 px-3 sm:px-4">
         <div className="flex shrink-0 items-center gap-3 md:gap-6">
           <Link href="/" className="header-brand flex items-center gap-2.5 text-[var(--ink-strong)]">

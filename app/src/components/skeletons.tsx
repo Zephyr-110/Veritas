@@ -19,9 +19,9 @@ export function Sk({ className }: { className?: string }) {
   return <div className={cx("sk", className)} aria-hidden />;
 }
 
-export function PricePanelSkeleton() {
+export function PricePanelSkeletonContent() {
   return (
-    <div className="surface home-prices panel-float" aria-hidden>
+    <>
       <div className="home-prices-head">
         <Sk className="h-3 w-20" />
         <Sk className="h-3 w-24" />
@@ -46,6 +46,14 @@ export function PricePanelSkeleton() {
           </div>
         ))}
       </div>
+    </>
+  );
+}
+
+export function PricePanelSkeleton() {
+  return (
+    <div className="surface home-prices panel-float" aria-hidden>
+      <PricePanelSkeletonContent />
     </div>
   );
 }

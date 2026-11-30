@@ -7,6 +7,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -155,11 +156,16 @@ export function useSettings(): SettingsCtx {
   return ctx;
 }
 
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
 function NavHistoryTracker() {
   const pathname = usePathname();
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!pathname) return;
     if (pathname !== "/") consumeIntro();
+  }, [pathname]);
+  useEffect(() => {
+    if (!pathname) return;
     const search = typeof window !== "undefined" ? window.location.search : "";
     recordNavigation(pathname, search);
   }, [pathname]);
