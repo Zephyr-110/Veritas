@@ -28,7 +28,17 @@ const {
   Transaction,
 } = require("@solana/web3.js");
 
-const { WAKE_SEC, WATCH_AFTER_SEC, tryLock } = require("./expiry-watch");
+const {
+  WAKE_SEC,
+  WATCH_AFTER_SEC,
+  WATCH_LOOKAHEAD_SEC,
+  WATCH_SPAWN_GRACE_SEC,
+  WATCH_MAX_SLOTS,
+  tryLock,
+  patchConnectionWebSocket,
+  closeRpcConnection,
+  confirmSignatureByPolling,
+} = require("./expiry-watch");
 
 function loadOptionalModule(candidates) {
   for (const p of candidates) {
@@ -92,6 +102,7 @@ const RESOLVE_WINDOW_SEC = 172_800;
 const DEFAULT_SETTLE_SLOTS = 4;
 const DEFAULT_SETTLE_MAX_TOTAL_PROCS = 12;
 const DEFAULT_SETTLE_STALE_MAX_AGE_SEC = 600;
+const DEFAULT_SETTLE_WATCH_STALE_MAX_AGE_SEC = 600;
 const DEFAULT_RPC_FETCH_TIMEOUT_MS = 15_000;
 const SELF_SETTLE_SLOT_PREFIX = "settle-slot-";
 const DEFAULT_SEED_MIN_USDT = 120;
@@ -212,17 +223,19 @@ function createRpcConnection(
 ) {
   const effectiveTimeout =
     Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_RPC_FETCH_TIMEOUT_MS;
-  return new Connection(rpcUrl, {
-    commitment: "confirmed",
-    fetch: (url, init) => {
-      const t = AbortSignal.timeout(effectiveTimeout);
-      const signal =
-        init?.signal && typeof AbortSignal.any === "function"
-          ? AbortSignal.any([init.signal, t])
-          : t;
-      return fetch(url, { ...init, signal });
-    },
-  });
+  return patchConnectionWebSocket(
+    new Connection(rpcUrl, {
+      commitment: "confirmed",
+      fetch: (url, init) => {
+        const t = AbortSignal.timeout(effectiveTimeout);
+        const signal =
+          init?.signal && typeof AbortSignal.any === "function"
+            ? AbortSignal.any([init.signal, t])
+            : t;
+        return fetch(url, { ...init, signal });
+      },
+    })
+  );
 }
 
 function parseAssets(rawList) {
@@ -313,6 +326,12 @@ function getConfig() {
     settleStaleMaxAgeSec: Math.max(
       60,
       Math.round(envNum("SANDBOX_SETTLE_STALE_MAX_AGE_SEC", DEFAULT_SETTLE_STALE_MAX_AGE_SEC))
+    ),
+    settleWatchStaleMaxAgeSec: Math.max(
+      120,
+      Math.round(
+        envNum("SANDBOX_SETTLE_WATCH_STALE_MAX_AGE_SEC", DEFAULT_SETTLE_WATCH_STALE_MAX_AGE_SEC)
+      )
     ),
     recycleFunds: envBool("SANDBOX_RECYCLE_FUNDS", true),
     dailyMaxMarkets: Math.max(0, Math.round(envNum("SANDBOX_DAILY_MAX_MARKETS", 0))),
@@ -764,23 +783,19 @@ async function sendAndConfirm(connection, payer, ixs) {
     tx.add(...ixs);
     tx.sign(payer);
 
-    const sig = await connection.sendRawTransaction(tx.serialize(), {
+    const rawTx = tx.serialize();
+    const sig = await connection.sendRawTransaction(rawTx, {
       skipPreflight: false,
       preflightCommitment: "confirmed",
       maxRetries: 3,
     });
     try {
-      const conf = await connection.confirmTransaction(
-        {
-          signature: sig,
-          blockhash: latest.blockhash,
-          lastValidBlockHeight: latest.lastValidBlockHeight,
-        },
-        "confirmed"
-      );
-      if (conf.value.err) {
-        throw new Error(`Transaction failed: ${JSON.stringify(conf.value.err)}`);
-      }
+      await confirmSignatureByPolling(connection, sig, {
+        lastValidBlockHeight: latest.lastValidBlockHeight,
+        commitment: "confirmed",
+        rawTx,
+        timeoutMs: 45_000,
+      });
       return sig;
     } catch (err) {
       const st = await connection
@@ -958,15 +973,18 @@ function isLegacyEntry(entry) {
   return false;
 }
 
-function selectWatchEntries(entries, nowSec = Date.now() / 1000) {
+function selectWatchEntries(entries, nowSec = Date.now() / 1000, maxSlots = WATCH_MAX_SLOTS) {
   return (entries || [])
     .filter((e) => {
       if (e.status !== "open" || !e.address || isLegacyEntry(e)) return false;
       const targetEndTs = entryTargetEndTs(e);
-      return targetEndTs > nowSec - WATCH_AFTER_SEC && targetEndTs <= nowSec + 60 + WAKE_SEC;
+      return (
+        targetEndTs > nowSec - WATCH_SPAWN_GRACE_SEC &&
+        targetEndTs <= nowSec + WATCH_LOOKAHEAD_SEC
+      );
     })
     .sort((a, b) => entryTargetEndTs(a) - entryTargetEndTs(b))
-    .slice(0, 2);
+    .slice(0, maxSlots);
 }
 
 function settleRetryCooldownSec(ageSec) {
@@ -988,7 +1006,7 @@ function selectExpiredSettleEntries(
       }
       const targetEndTs = entryTargetEndTs(e);
       if (!Number.isFinite(targetEndTs) || targetEndTs <= 0) return false;
-      const pastWatchWindow = targetEndTs <= nowSec - WATCH_AFTER_SEC;
+      const pastWatchWindow = targetEndTs <= nowSec - WATCH_SPAWN_GRACE_SEC;
       const pastMinAge = targetEndTs <= nowSec - 4;
       const inResolveWindow = nowSec <= Number(e.expiry || targetEndTs) + RESOLVE_WINDOW_SEC;
       if (!inResolveWindow || !(pastWatchWindow || pastMinAge)) return false;
@@ -1113,6 +1131,7 @@ function listSettleProcesses({ platform = process.platform, myPid = process.pid 
 
 function reapStaleSettleProcesses({
   maxAgeSec = DEFAULT_SETTLE_STALE_MAX_AGE_SEC,
+  watchMaxAgeSec = DEFAULT_SETTLE_WATCH_STALE_MAX_AGE_SEC,
   myUid = typeof process.getuid === "function" ? process.getuid() : null,
   listProcesses = listSettleProcesses,
   killProcess = (pid, sig) => process.kill(pid, sig),
@@ -1122,15 +1141,16 @@ function reapStaleSettleProcesses({
   const killedSet = new Set();
 
   for (const proc of procs) {
-    if (!proc || !proc.isSettle || !proc.isOrdinary || proc.isWatch) continue;
-    if (!(proc.elapsedSec > maxAgeSec)) continue;
+    if (!proc || !proc.isSettle) continue;
+    const threshold = proc.isWatch ? watchMaxAgeSec : proc.isOrdinary ? maxAgeSec : 0;
+    if (!(threshold > 0 && proc.elapsedSec > threshold)) continue;
     if (myUid != null && proc.uid !== myUid) continue;
     try {
       killProcess(proc.pid, "SIGTERM");
       killedPids.push(proc.pid);
       killedSet.add(proc.pid);
       console.log(
-        `[self-settle] reaped stale settle.js pid=${proc.pid} age=${Math.round(proc.elapsedSec)}s script=${proc.scriptArg}`
+        `[self-settle] reaped stale ${proc.isWatch ? "watch " : ""}settle.js pid=${proc.pid} age=${Math.round(proc.elapsedSec)}s script=${proc.scriptArg}`
       );
     } catch (err) {
       if (err && err.code !== "ESRCH") {
@@ -1230,6 +1250,7 @@ async function scheduleExpiredSettlements(
 
   const { remainingProcs } = reapStaleSettleProcesses({
     maxAgeSec: cfg.settleStaleMaxAgeSec ?? DEFAULT_SETTLE_STALE_MAX_AGE_SEC,
+    watchMaxAgeSec: cfg.settleWatchStaleMaxAgeSec ?? DEFAULT_SETTLE_WATCH_STALE_MAX_AGE_SEC,
     myUid,
     listProcesses,
     killProcess,
@@ -1706,217 +1727,222 @@ async function runTick({ planOnly = false } = {}) {
   const settleScriptPath = resolveSettleScript();
   const payer = loadKeypair(cfg.walletPath);
   const connection = createRpcConnection(cfg.rpcUrl);
-  const provider = new AnchorProvider(connection, new Wallet(payer), { commitment: "confirmed" });
-  const program = new Program(idl, provider);
-
-  const state = loadState(cfg.statePath);
-  let nowSec = Math.floor(Date.now() / 1000);
-
-  // 1. Batch-sync open tracked markets, infer asset keys, and (in full mode) self-sweep settlement
   try {
-    await batchSyncOpenMarkets(connection, state, nowSec);
-    await saveState(cfg.statePath, state);
-  } catch (err) {
-    console.warn(`[${tag}] batchSyncOpenMarkets error (continuing): ${err?.message || err}`);
-  }
-  if (!planOnly) {
+    const provider = new AnchorProvider(connection, new Wallet(payer), { commitment: "confirmed" });
+    const program = new Program(idl, provider);
+
+    const state = loadState(cfg.statePath);
+    let nowSec = Math.floor(Date.now() / 1000);
+
+    // 1. Batch-sync open tracked markets, schedule pre-expiry watchers (in both full and --plan-only runs),
+    //    and (in full mode) run expired self-sweep settlement.
+    try {
+      await batchSyncOpenMarkets(connection, state, nowSec);
+      await saveState(cfg.statePath, state);
+    } catch (err) {
+      console.warn(`[${tag}] batchSyncOpenMarkets error (continuing): ${err?.message || err}`);
+    }
     let watchedAddrs = new Set();
     try {
       const watchDue = scheduleWatches(cfg, settleScriptPath, state.markets, nowSec);
       watchedAddrs = new Set(watchDue.map((e) => e.address));
     } catch (err) {
-      console.warn(`[tick] scheduleWatches error (continuing): ${err?.message || err}`);
+      console.warn(`[${tag}] scheduleWatches error (continuing): ${err?.message || err}`);
     }
-    try {
-      const settledDue = await scheduleExpiredSettlements(
-        cfg,
-        settleScriptPath,
-        state.markets,
-        nowSec,
-        watchedAddrs
-      );
-      if (settledDue.length > 0) await saveState(cfg.statePath, state);
-    } catch (err) {
-      console.warn(`[tick] scheduleExpiredSettlements error (continuing): ${err?.message || err}`);
-    }
-  }
-
-  // 2. Open missing staggered markets (sole writer in grid mode is --plan-only; non-grid full tick unchanged)
-  let createdCount = 0;
-  if (!shouldCreateInRun({ planOnly, gridMode })) {
-    console.log("[tick] Grid mode creation delegated to --plan-only; skipping create step in full tick.");
-  } else {
-    nowSec = Math.floor(Date.now() / 1000);
-    const liveMarkets = state.markets.filter((m) => m.status === "open" && Number(m.expiry) > nowSec);
-    const missingSlots = planMissingMarkets(cfg, liveMarkets, nowSec, {
-      preOpenLeadSec: planOnly
-        ? envNum("SANDBOX_PLAN_LEAD_SEC", PLAN_ONLY_PRE_OPEN_LEAD_SEC)
-        : undefined,
-    });
-
-    if (missingSlots.length === 0) {
-      console.log(
-        `[${tag}] All staggered slots (${cfg.slots} slots across ${cfg.assets.map((a) => a.key).join(",")}) already live.`
-      );
-    } else if (!isActiveWindowOpen(cfg, nowSec)) {
-      console.log(`[${tag}] Outside SANDBOX_ACTIVE_FILE activity window; skipping creation.`);
-    } else {
-      const mintMeta = await fetchMintMeta(connection, cfg.collateralMint);
-      const scale = 10 ** mintMeta.decimals;
-      const minSeedAtoms = BigInt(Math.round(cfg.seedMinUsdt * scale));
-      const maxSeedAtoms = BigInt(Math.round(cfg.seedMaxUsdt * scale));
-      const betAtoms = BigInt(Math.round(cfg.betUsdt * scale));
-      if (minSeedAtoms <= 1_000_000n) {
-        throw new Error("SANDBOX_SEED_MIN_USDT must produce > 1,000,000 raw collateral units");
+    if (!planOnly) {
+      try {
+        const settledDue = await scheduleExpiredSettlements(
+          cfg,
+          settleScriptPath,
+          state.markets,
+          nowSec,
+          watchedAddrs
+        );
+        if (settledDue.length > 0) await saveState(cfg.statePath, state);
+      } catch (err) {
+        console.warn(`[tick] scheduleExpiredSettlements error (continuing): ${err?.message || err}`);
       }
+    }
 
-      const creatorCollateralAta = ataOf(cfg.collateralMint, payer.publicKey, mintMeta.tokenProgram);
-      let [solLamports, usdtBal] = await Promise.all([
-        connection.getBalance(payer.publicKey, "confirmed"),
-        safeTokenAmount(connection, creatorCollateralAta, mintMeta.tokenProgram),
-      ]);
+    // 2. Open missing staggered markets (sole writer in grid mode is --plan-only; non-grid full tick unchanged)
+    let createdCount = 0;
+    if (!shouldCreateInRun({ planOnly, gridMode })) {
+      console.log("[tick] Grid mode creation delegated to --plan-only; skipping create step in full tick.");
+    } else {
+      nowSec = Math.floor(Date.now() / 1000);
+      const liveMarkets = state.markets.filter((m) => m.status === "open" && Number(m.expiry) > nowSec);
+      const missingSlots = planMissingMarkets(cfg, liveMarkets, nowSec, {
+        preOpenLeadSec: planOnly
+          ? envNum("SANDBOX_PLAN_LEAD_SEC", PLAN_ONLY_PRE_OPEN_LEAD_SEC)
+          : undefined,
+      });
 
-      // In full tick mode only, reclaim on-demand if funds are tight (--plan-only stays fast and non-blocking)
-      if (
-        !planOnly &&
-        cfg.recycleFunds &&
-        (usdtBal.amount < maxSeedAtoms + betAtoms || solLamports < cfg.minSolLamports)
-      ) {
-        await recycleFinalizedEntries(connection, program, payer, cfg, state);
-        [solLamports, usdtBal] = await Promise.all([
+      if (missingSlots.length === 0) {
+        console.log(
+          `[${tag}] All staggered slots (${cfg.slots} slots across ${cfg.assets.map((a) => a.key).join(",")}) already live.`
+        );
+      } else if (!isActiveWindowOpen(cfg, nowSec)) {
+        console.log(`[${tag}] Outside SANDBOX_ACTIVE_FILE activity window; skipping creation.`);
+      } else {
+        const mintMeta = await fetchMintMeta(connection, cfg.collateralMint);
+        const scale = 10 ** mintMeta.decimals;
+        const minSeedAtoms = BigInt(Math.round(cfg.seedMinUsdt * scale));
+        const maxSeedAtoms = BigInt(Math.round(cfg.seedMaxUsdt * scale));
+        const betAtoms = BigInt(Math.round(cfg.betUsdt * scale));
+        if (minSeedAtoms <= 1_000_000n) {
+          throw new Error("SANDBOX_SEED_MIN_USDT must produce > 1,000,000 raw collateral units");
+        }
+
+        const creatorCollateralAta = ataOf(cfg.collateralMint, payer.publicKey, mintMeta.tokenProgram);
+        let [solLamports, usdtBal] = await Promise.all([
           connection.getBalance(payer.publicKey, "confirmed"),
           safeTokenAmount(connection, creatorCollateralAta, mintMeta.tokenProgram),
         ]);
-      }
 
-      for (const { asset, slotIndex, expiry: plannedExpiry } of missingSlots) {
-        nowSec = Math.floor(Date.now() / 1000);
-        if (solLamports < cfg.minSolLamports) {
-          console.warn(
-            `[${tag}] Operator SOL balance ${solLamports} lamports is below SANDBOX_MIN_SOL_LAMPORTS (${cfg.minSolLamports}); skipping creation.`
-          );
-          break;
-        }
-
-        const today = utcDayKey(nowSec);
-        const todayCount = Number(state.dailyCounts[today] || 0);
-        if (cfg.dailyMaxMarkets > 0 && todayCount >= cfg.dailyMaxMarkets) {
-          console.log(`[${tag}] Daily cap (${cfg.dailyMaxMarkets}) reached for ${today}; skipping ${asset.key}.`);
-          break;
-        }
-
-        const marketSeedUsdt = pickSeedUsdt(cfg);
-        const seedAtoms = BigInt(Math.round(marketSeedUsdt * scale));
-
-        if (usdtBal.amount < seedAtoms + betAtoms) {
-          console.warn(
-            `[${tag}] Collateral balance ${usdtBal.amount} below ${seedAtoms + betAtoms}; cannot open ${asset.key}.`
-          );
-          break;
-        }
-
-        try {
-          const feedInfo = await connection.getAccountInfo(asset.feed, "confirmed");
-          if (!feedInfo) {
-            console.warn(`[${tag}] Chainlink feed account not found for ${asset.symbol}: ${asset.feed.toBase58()}`);
-            continue;
-          }
-
-          const feed = decodeChainlinkFeed(Buffer.from(feedInfo.data));
-          const title = titleForAsset(cfg, asset);
-          const expiry =
-            cfg.slots > cfg.assets.length
-              ? plannedExpiry
-              : computeStaggeredExpiry(nowSec, cfg.durationSec, slotIndex, cfg.assets.length);
-          const marketId = Array.from(crypto.randomBytes(MARKET_ID_BYTES));
-          const prediction = encodePrediction(title);
-
-          const { pdas, ixs: createIxs } = await buildCreateMarketIxs(program, {
-            creator: payer.publicKey,
-            collateralMint: cfg.collateralMint,
-            ocr2State: asset.ocr2State,
-            marketId,
-            prediction,
-            expiry,
-            collateralAmount: seedAtoms,
-            threshold: feed.answer,
-            settleAbove: true,
-            tokenProgram: mintMeta.tokenProgram,
-          });
-
-          const createSig = await sendAndConfirm(connection, payer, createIxs);
-          const marketAddr = pdas.market.toBase58();
-          const entry = {
-            address: marketAddr,
-            asset: asset.key,
-            idHex: Buffer.from(marketId).toString("hex"),
-            title,
-            expiry,
-            threshold: feed.answer.toString(),
-            priceDecimals: feed.decimals,
-            status: "open",
-            winner: null,
-            createdAt: nowSec,
-            createTx: createSig,
-            betSide: null,
-            betTx: null,
-            recycled: false,
-          };
-          state.markets.push(entry);
-          if (!planOnly) {
-            scheduleWatches(cfg, settleScriptPath, [entry]);
-          }
-          state.dailyCounts[today] = todayCount + 1;
-          await saveState(cfg.statePath, state);
-          createdCount += 1;
-          console.log(
-            `[create] (${asset.symbol}) ${marketAddr} seed=${marketSeedUsdt.toFixed(2)} USDT expiry=${expiry} threshold=${feed.answer.toString()} tx=${createSig}`
-          );
-          await persistCreatedMarketToDb(connection, cfg.programId, pdas.market, nowSec);
-
-          // Place alternating 2 USDT opening bet on the new market
-          const side = state.nextBetSide === "no" ? "no" : "yes";
-          const betIxs = await buildUserBetOnIxs(program, {
-            market: pdas.market,
-            pdas,
-            signer: payer.publicKey,
-            collateralMint: cfg.collateralMint,
-            tokenProgram: mintMeta.tokenProgram,
-            collateralAmount: betAtoms,
-            side,
-            minOut: betAtoms / 2n,
-          });
-          const betSig = await sendAndConfirm(connection, payer, betIxs);
-          entry.betSide = side;
-          entry.betTx = betSig;
-          state.nextBetSide = side === "yes" ? "no" : "yes";
-          await saveState(cfg.statePath, state);
-          console.log(`[bet] (${asset.symbol}) ${marketAddr} side=${side} amount=${cfg.betUsdt} USDT tx=${betSig}`);
-          await persistCreatedMarketToDb(connection, cfg.programId, pdas.market, nowSec);
-
+        // In full tick mode only, reclaim on-demand if funds are tight (--plan-only stays fast and non-blocking)
+        if (
+          !planOnly &&
+          cfg.recycleFunds &&
+          (usdtBal.amount < maxSeedAtoms + betAtoms || solLamports < cfg.minSolLamports)
+        ) {
+          await recycleFinalizedEntries(connection, program, payer, cfg, state);
           [solLamports, usdtBal] = await Promise.all([
             connection.getBalance(payer.publicKey, "confirmed"),
             safeTokenAmount(connection, creatorCollateralAta, mintMeta.tokenProgram),
           ]);
-        } catch (err) {
-          console.error(`[create] error on ${asset.symbol} (continuing): ${err?.message || err}`);
+        }
+
+        for (const { asset, slotIndex, expiry: plannedExpiry } of missingSlots) {
+          nowSec = Math.floor(Date.now() / 1000);
+          if (solLamports < cfg.minSolLamports) {
+            console.warn(
+              `[${tag}] Operator SOL balance ${solLamports} lamports is below SANDBOX_MIN_SOL_LAMPORTS (${cfg.minSolLamports}); skipping creation.`
+            );
+            break;
+          }
+
+          const today = utcDayKey(nowSec);
+          const todayCount = Number(state.dailyCounts[today] || 0);
+          if (cfg.dailyMaxMarkets > 0 && todayCount >= cfg.dailyMaxMarkets) {
+            console.log(`[${tag}] Daily cap (${cfg.dailyMaxMarkets}) reached for ${today}; skipping ${asset.key}.`);
+            break;
+          }
+
+          const marketSeedUsdt = pickSeedUsdt(cfg);
+          const seedAtoms = BigInt(Math.round(marketSeedUsdt * scale));
+
+          if (usdtBal.amount < seedAtoms + betAtoms) {
+            console.warn(
+              `[${tag}] Collateral balance ${usdtBal.amount} below ${seedAtoms + betAtoms}; cannot open ${asset.key}.`
+            );
+            break;
+          }
+
+          try {
+            const feedInfo = await connection.getAccountInfo(asset.feed, "confirmed");
+            if (!feedInfo) {
+              console.warn(`[${tag}] Chainlink feed account not found for ${asset.symbol}: ${asset.feed.toBase58()}`);
+              continue;
+            }
+
+            const feed = decodeChainlinkFeed(Buffer.from(feedInfo.data));
+            const title = titleForAsset(cfg, asset);
+            const expiry =
+              cfg.slots > cfg.assets.length
+                ? plannedExpiry
+                : computeStaggeredExpiry(nowSec, cfg.durationSec, slotIndex, cfg.assets.length);
+            const marketId = Array.from(crypto.randomBytes(MARKET_ID_BYTES));
+            const prediction = encodePrediction(title);
+
+            const { pdas, ixs: createIxs } = await buildCreateMarketIxs(program, {
+              creator: payer.publicKey,
+              collateralMint: cfg.collateralMint,
+              ocr2State: asset.ocr2State,
+              marketId,
+              prediction,
+              expiry,
+              collateralAmount: seedAtoms,
+              threshold: feed.answer,
+              settleAbove: true,
+              tokenProgram: mintMeta.tokenProgram,
+            });
+
+            const createSig = await sendAndConfirm(connection, payer, createIxs);
+            const marketAddr = pdas.market.toBase58();
+            const entry = {
+              address: marketAddr,
+              asset: asset.key,
+              idHex: Buffer.from(marketId).toString("hex"),
+              title,
+              expiry,
+              threshold: feed.answer.toString(),
+              priceDecimals: feed.decimals,
+              status: "open",
+              winner: null,
+              createdAt: nowSec,
+              createTx: createSig,
+              betSide: null,
+              betTx: null,
+              recycled: false,
+            };
+            state.markets.push(entry);
+            if (!planOnly) {
+              scheduleWatches(cfg, settleScriptPath, [entry]);
+            }
+            state.dailyCounts[today] = todayCount + 1;
+            await saveState(cfg.statePath, state);
+            createdCount += 1;
+            console.log(
+              `[create] (${asset.symbol}) ${marketAddr} seed=${marketSeedUsdt.toFixed(2)} USDT expiry=${expiry} threshold=${feed.answer.toString()} tx=${createSig}`
+            );
+            await persistCreatedMarketToDb(connection, cfg.programId, pdas.market, nowSec);
+
+            // Place alternating 2 USDT opening bet on the new market
+            const side = state.nextBetSide === "no" ? "no" : "yes";
+            const betIxs = await buildUserBetOnIxs(program, {
+              market: pdas.market,
+              pdas,
+              signer: payer.publicKey,
+              collateralMint: cfg.collateralMint,
+              tokenProgram: mintMeta.tokenProgram,
+              collateralAmount: betAtoms,
+              side,
+              minOut: betAtoms / 2n,
+            });
+            const betSig = await sendAndConfirm(connection, payer, betIxs);
+            entry.betSide = side;
+            entry.betTx = betSig;
+            state.nextBetSide = side === "yes" ? "no" : "yes";
+            await saveState(cfg.statePath, state);
+            console.log(`[bet] (${asset.symbol}) ${marketAddr} side=${side} amount=${cfg.betUsdt} USDT tx=${betSig}`);
+            await persistCreatedMarketToDb(connection, cfg.programId, pdas.market, nowSec);
+
+            [solLamports, usdtBal] = await Promise.all([
+              connection.getBalance(payer.publicKey, "confirmed"),
+              safeTokenAmount(connection, creatorCollateralAta, mintMeta.tokenProgram),
+            ]);
+          } catch (err) {
+            console.error(`[create] error on ${asset.symbol} (continuing): ${err?.message || err}`);
+          }
         }
       }
     }
-  }
 
-  if (planOnly) {
+    if (planOnly) {
+      console.log(`[${tag}] run done elapsedMs=${Date.now() - runStartMs} created=${createdCount}`);
+      return;
+    }
+
+    // Expiry watchers and the global sweep run independently of fund recycling.
+    if (cfg.recycleFunds) {
+      await recycleFinalizedEntries(connection, program, payer, cfg, state);
+    }
+
+    await runIncrementalSyncSafe(connection, cfg.programId, 2);
     console.log(`[${tag}] run done elapsedMs=${Date.now() - runStartMs} created=${createdCount}`);
-    return;
+  } finally {
+    closeRpcConnection(connection);
   }
-
-  // Expiry watchers and the global sweep run independently of fund recycling.
-  if (cfg.recycleFunds) {
-    await recycleFinalizedEntries(connection, program, payer, cfg, state);
-  }
-
-  await runIncrementalSyncSafe(connection, cfg.programId, 2);
-  console.log(`[${tag}] run done elapsedMs=${Date.now() - runStartMs} created=${createdCount}`);
 }
 
 async function main() {
@@ -1985,6 +2011,7 @@ module.exports = {
   persistCreatedMarketToDb,
   runIncrementalSyncSafe,
   createRpcConnection,
+  closeRpcConnection,
   settleRetryCooldownSec,
   classifySettleProcess,
   listSettleProcesses,
@@ -1993,6 +2020,10 @@ module.exports = {
   DEFAULT_SETTLE_SLOTS,
   DEFAULT_SETTLE_MAX_TOTAL_PROCS,
   DEFAULT_SETTLE_STALE_MAX_AGE_SEC,
+  DEFAULT_SETTLE_WATCH_STALE_MAX_AGE_SEC,
+  WATCH_LOOKAHEAD_SEC,
+  WATCH_SPAWN_GRACE_SEC,
+  WATCH_MAX_SLOTS,
   SELF_SETTLE_SLOT_PREFIX,
   DEFAULT_SEED_MIN_USDT,
   DEFAULT_SEED_MAX_USDT,

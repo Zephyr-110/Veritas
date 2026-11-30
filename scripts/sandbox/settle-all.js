@@ -17,7 +17,7 @@ const {
   ensureAtaIx,
   runIncrementalSyncSafe,
 } = require("./tick");
-const { tryLock } = require("./expiry-watch");
+const { closeRpcConnection, tryLock } = require("./expiry-watch");
 
 function loadOptionalDb() {
   for (const p of [path.resolve(__dirname, "..", "db.js"), path.join(__dirname, "db.js")]) {
@@ -489,90 +489,94 @@ async function runSweep(cfg, flags) {
   }
 
   const connection = createRpcConnection(cfg.rpcUrl);
-  const rawAccounts = await connection.getProgramAccounts(cfg.programId, {
-    commitment: "confirmed",
-    filters: marketFilters(0),
-  });
+  try {
+    const rawAccounts = await connection.getProgramAccounts(cfg.programId, {
+      commitment: "confirmed",
+      filters: marketFilters(0),
+    });
 
-  const nowSec = Math.floor(Date.now() / 1000);
-  const ready = [];
-  let openCount = 0;
-  let waitingCount = 0;
-  const expired = [];
+    const nowSec = Math.floor(Date.now() / 1000);
+    const ready = [];
+    let openCount = 0;
+    let waitingCount = 0;
+    const expired = [];
 
-  for (const item of rawAccounts) {
-    let market;
-    try {
-      market = decodeMarket(Buffer.from(item.account.data));
-    } catch {
-      continue;
-    }
-    if (!market || market.status !== "open") continue;
-    if (isLegacyMarketAccount(item.account.data, market)) {
-      const addr = item.pubkey.toBase58();
-      if (!loggedLegacyMarkets.has(addr)) {
-        loggedLegacyMarkets.add(addr);
-        console.log(
-          `[settle-all] skip legacy market ${addr} (size=${item.account.data.length}, startTs=${market.startTs})`
-        );
+    for (const item of rawAccounts) {
+      let market;
+      try {
+        market = decodeMarket(Buffer.from(item.account.data));
+      } catch {
+        continue;
       }
-      continue;
+      if (!market || market.status !== "open") continue;
+      if (isLegacyMarketAccount(item.account.data, market)) {
+        const addr = item.pubkey.toBase58();
+        if (!loggedLegacyMarkets.has(addr)) {
+          loggedLegacyMarkets.add(addr);
+          console.log(
+            `[settle-all] skip legacy market ${addr} (size=${item.account.data.length}, startTs=${market.startTs})`
+          );
+        }
+        continue;
+      }
+      openCount += 1;
+
+      const cls = classifyOpenMarket(market, nowSec, cfg.settleMinAgeSec);
+      if (!cls) continue;
+      if (cls.kind === "waiting") {
+        waitingCount += 1;
+      } else if (cls.kind === "pastWindow") {
+        expired.push({ address: item.pubkey });
+      } else if (cls.kind === "ready") {
+        ready.push({
+          address: item.pubkey.toBase58(),
+          title: market.title,
+          age: cls.age,
+          targetEndTs: cls.targetEndTs,
+        });
+      }
     }
-    openCount += 1;
 
-    const cls = classifyOpenMarket(market, nowSec, cfg.settleMinAgeSec);
-    if (!cls) continue;
-    if (cls.kind === "waiting") {
-      waitingCount += 1;
-    } else if (cls.kind === "pastWindow") {
-      expired.push({ address: item.pubkey });
-    } else if (cls.kind === "ready") {
-      ready.push({
-        address: item.pubkey.toBase58(),
-        title: market.title,
-        age: cls.age,
-        targetEndTs: cls.targetEndTs,
-      });
+    // Prioritize the most recently expired markets so active front-page rounds settle immediately.
+    ready.sort((a, b) => b.targetEndTs - a.targetEndTs);
+    const selected = ready.slice(0, cfg.maxPerRun);
+
+    console.log(
+      `[settle-all] total=${rawAccounts.length} open=${openCount} waiting=${waitingCount} pastWindow=${expired.length} ready=${ready.length} processing=${selected.length}`
+    );
+
+    if (flags.dryRun) {
+      for (const m of selected) {
+        console.log(`  [dry-run] ${m.address} age=${m.age}s title="${m.title}"`);
+      }
+      await runMaintenance(connection, cfg, true, expired);
+      return { attempted: selected.length, settled: 0, failed: 0 };
     }
-  }
 
-  // Prioritize the most recently expired markets so active front-page rounds settle immediately.
-  ready.sort((a, b) => b.targetEndTs - a.targetEndTs);
-  const selected = ready.slice(0, cfg.maxPerRun);
-
-  console.log(
-    `[settle-all] total=${rawAccounts.length} open=${openCount} waiting=${waitingCount} pastWindow=${expired.length} ready=${ready.length} processing=${selected.length}`
-  );
-
-  if (flags.dryRun) {
+    let settled = 0;
+    let failed = 0;
     for (const m of selected) {
-      console.log(`  [dry-run] ${m.address} age=${m.age}s title="${m.title}"`);
+      console.log(`[settle-all] settling ${m.address} (age=${m.age}s, "${m.title}")...`);
+      let ok = runSettleScript(settleScriptPath, m.address, cfg);
+      if (!ok && m.age < 25) {
+        console.log(`[settle-all] ${m.address} newly expired; retrying once after 3s...`);
+        await pause(3000);
+        ok = runSettleScript(settleScriptPath, m.address, cfg);
+      }
+      if (ok) settled += 1;
+      else {
+        failed += 1;
+        console.warn(`[settle-all] settle.js did not succeed for ${m.address}`);
+      }
     }
-    await runMaintenance(connection, cfg, true, expired);
-    return { attempted: selected.length, settled: 0, failed: 0 };
-  }
 
-  let settled = 0;
-  let failed = 0;
-  for (const m of selected) {
-    console.log(`[settle-all] settling ${m.address} (age=${m.age}s, "${m.title}")...`);
-    let ok = runSettleScript(settleScriptPath, m.address, cfg);
-    if (!ok && m.age < 25) {
-      console.log(`[settle-all] ${m.address} newly expired; retrying once after 3s...`);
-      await pause(3000);
-      ok = runSettleScript(settleScriptPath, m.address, cfg);
-    }
-    if (ok) settled += 1;
-    else {
-      failed += 1;
-      console.warn(`[settle-all] settle.js did not succeed for ${m.address}`);
-    }
+    await runMaintenance(connection, cfg, false, expired);
+    await runIncrementalSyncSafe(connection, cfg.programId, 3);
+    console.log(`[settle-all] sweep done: settled=${settled} failed=${failed}`);
+    return { attempted: selected.length, settled, failed };
+  } finally {
+    closeRpcConnection(connection);
   }
-
-  await runMaintenance(connection, cfg, false, expired);
-  await runIncrementalSyncSafe(connection, cfg.programId, 3);
-  console.log(`[settle-all] sweep done: settled=${settled} failed=${failed}`);
-  return { attempted: selected.length, settled, failed };
 }
 
 async function main() {

@@ -193,3 +193,12 @@ test("runMaintenance degrades to chain scan without throwing when SQLite DB is c
   assert.equal(rpcScans, 0);
   assert.equal(warnings.length, 0);
 });
+
+test("settle-all uses patched RPC connections that disable WS auto-reconnect on intentional close", () => {
+  const { createRpcConnection, closeRpcConnection } = require("./tick");
+  const conn = createRpcConnection("https://api.devnet.solana.com");
+  assert.equal(conn._rpcWebSocket.__veritasPatched, true);
+  conn._rpcWebSocket.close(1000);
+  assert.equal(conn._rpcWebSocket.reconnect, false);
+  closeRpcConnection(conn);
+});

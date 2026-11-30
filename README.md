@@ -193,7 +193,7 @@ npm run lint                 # ESLint check (eslint .)
 npm run test:coverage        # Run all 46 Vitest suites (465 tests + 4 opt-in devnet checks) with v8 coverage gates
 ```
 
-From the repository root, `scripts/` also includes **6 `node --test` suites (47 tests)** (`scripts/settle.test.js`, `scripts/db.test.js`, and `scripts/sandbox/*.test.js`).
+From the repository root, `scripts/` also includes **6 `node --test` suites (59 tests)** (`scripts/settle.test.js`, `scripts/db.test.js`, and `scripts/sandbox/*.test.js`).
 
 The default public Devnet RPC is rate-limited. For local development, set `NEXT_PUBLIC_SOLANA_RPC` in `app/.env.local` to your own Devnet RPC endpoint.
 

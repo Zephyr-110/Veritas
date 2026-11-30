@@ -6,7 +6,18 @@ const os = require("os");
 const path = require("path");
 const { AnchorProvider, Program, Wallet, utils } = require("@coral-xyz/anchor");
 const { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, unpackAccount, unpackMint } = require("@solana/spl-token");
-const { WAKE_SEC, WATCH_AFTER_SEC, tryLock, watchReports } = require(
+const {
+  WAKE_SEC,
+  WATCH_AFTER_SEC,
+  WATCH_MAX_WAIT_MS,
+  WATCH_MAX_SLOTS,
+  tryLock,
+  watchReports,
+  patchConnectionWebSocket,
+  closeRpcConnection,
+  confirmSignatureByPolling,
+  closeInheritedLockFds,
+} = require(
   fs.existsSync(path.join(__dirname, "sandbox", "expiry-watch.js"))
     ? "./sandbox/expiry-watch"
     : "./expiry-watch"
@@ -40,7 +51,6 @@ const {
   SYSVAR_CLOCK_PUBKEY,
   SystemProgram,
   Transaction,
-  sendAndConfirmTransaction,
 } = require("@solana/web3.js");
 
 const DEFAULT_RPC = "https://api.devnet.solana.com";
@@ -69,8 +79,10 @@ const MAX_SIGNATURE_PAGES = 20;
 const SIGNATURES_PER_PAGE = 500;
 const TX_BATCH_SIZE = 8;
 const SELF_SETTLE_SLOT_PREFIX = "settle-slot-";
+const WATCH_SLOT_PREFIX = "expiry-slot-";
 const DEFAULT_SELF_SETTLE_SLOTS = 4;
 const DEFAULT_HARD_TIMEOUT_MS = 300_000;
+const DEFAULT_WATCH_HARD_TIMEOUT_MS = 360_000;
 const NORMAL_RPC_TIMEOUT_MS = 15_000;
 
 function usage(exitCode = 0) {
@@ -687,7 +699,7 @@ async function recordExpirySnapshots(
   try {
     const { endTs } = market;
     const waitMs = (endTs - WAKE_SEC) * 1000 - Date.now();
-    if (waitMs > 75_000) return;
+    if (waitMs > WATCH_MAX_WAIT_MS) return;
     if (waitMs > 0) await (coord ? coord.sleep(waitMs) : pause(waitMs));
     const deadline = (endTs + 12) * 1000;
     const [snapshot] = PublicKey.findProgramAddressSync([Buffer.from("snapshot"), address.toBuffer()], program.programId);
@@ -766,19 +778,41 @@ function shouldRecordSnapshot({
   return true;
 }
 
+async function fetchOcr2StateWithRetry(connection, ocr2State, attempts = 3) {
+  let lastErr;
+  for (let i = 0; i < attempts; i += 1) {
+    try {
+      const info = await connection.getAccountInfo(ocr2State, "confirmed");
+      if (info) return parseOcr2State(info.data);
+      lastErr = new Error(`OCR2 state account not found: ${ocr2State.toBase58()}`);
+    } catch (err) {
+      lastErr = err;
+    }
+    if (i + 1 < attempts) await pause(500);
+  }
+  throw lastErr;
+}
+
 async function runWatch(connection, program, payer, marketPk, market, opts, coord = null) {
   const endTs = market.endTs;
   const log = msg => console.log(`[wake] ${new Date().toISOString()} ${marketPk} ${msg}`);
   const waitMs = (endTs - WAKE_SEC) * 1000 - Date.now();
-  if (waitMs > 75_000) throw new Error("Market outside keeper scheduling range");
+  if (waitMs > WATCH_MAX_WAIT_MS) throw new Error("Market outside keeper scheduling range");
   if (waitMs > 0) await pause(waitMs);
   if (Date.now() >= (endTs + WATCH_AFTER_SEC) * 1000) return;
   log(`awake endTs=${endTs}`);
-  const stateInfo = await connection.getAccountInfo(market.ocr2State, "confirmed");
-  const state = parseOcr2State(stateInfo.data);
+  const state = await fetchOcr2StateWithRetry(connection, market.ocr2State);
+  const [snapshotPda] = PublicKey.findProgramAddressSync(
+    [Buffer.from("snapshot"), marketPk.toBuffer()],
+    program.programId
+  );
   const seen = new Set();
   let newest;
-  const pending = new Set();
+  const pendingOk = new Set();
+  const pendingErr = new Set();
+  let cachedSnapshot = null;
+  let lastSnapshotReadAt = 0;
+
   await watchReports({
     endTs, log,
     readHead: async () => {
@@ -787,15 +821,25 @@ async function runWatch(connection, program, payer, marketPk, market, opts, coor
       return { counter: feed.data.readUInt32LE(143), id: config.data.readUInt32LE(276) + "/" + config.data[273] };
     },
     collect: async () => {
-      const recent = await connection.getSignaturesForAddress(opts.feed, { limit: newest ? 12 : 4, until: newest }, "confirmed");
+      const recent = await connection.getSignaturesForAddress(
+        opts.feed,
+        { limit: newest ? 16 : 24, until: newest },
+        "confirmed"
+      );
       for (const item of recent) {
-        if (!item.err && !seen.has(item.signature)) pending.add(item.signature);
+        if (seen.has(item.signature)) continue;
+        if (item.blockTime != null && item.blockTime < endTs - 30) continue;
+        if (!item.err) pendingOk.add(item.signature);
+        else pendingErr.add(item.signature);
       }
       if (recent.length) newest = recent[0].signature;
       const collected = [];
-      const batch = [...pending].slice(0, 2);
+      const batchOk = [...pendingOk].slice(0, 4);
+      const batchErr = batchOk.length < 4 ? [...pendingErr].slice(0, 4 - batchOk.length) : [];
+      const batch = [...batchOk, ...batchErr];
       // Rotate missing bodies so an unindexed signature cannot starve later reports.
-      for (const sig of batch) { pending.delete(sig); pending.add(sig); }
+      for (const sig of batchOk) { pendingOk.delete(sig); pendingOk.add(sig); }
+      for (const sig of batchErr) { pendingErr.delete(sig); pendingErr.add(sig); }
       const reads = await Promise.allSettled(batch.map(async signature => {
         const tx = await connection.getTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
         if (!tx) return; // Indexed signature without transaction body: retry next pass.
@@ -807,12 +851,30 @@ async function runWatch(connection, program, payer, marketPk, market, opts, coor
           }
         }
         seen.add(signature);
-        pending.delete(signature);
+        pendingOk.delete(signature);
+        pendingErr.delete(signature);
       }));
       if (reads.length && reads.every(r => r.status === "rejected")) throw reads[0].reason;
       return collected;
     },
-    pick: reports => pickStraddlingPair(reports, endTs, state.rMax, null),
+    pick: async (reports) => {
+      const adjacentPair = pickStraddlingPair(reports, endTs, state.rMax, null);
+      if (adjacentPair) return adjacentPair;
+      const hasPre = reports.some(r => r.observationsTimestamp < endTs);
+      const hasPost = reports.some(r => r.observationsTimestamp >= endTs);
+      if (!hasPre || !hasPost) return null;
+      const nowMs = Date.now();
+      if (nowMs - lastSnapshotReadAt >= 1500) {
+        lastSnapshotReadAt = nowMs;
+        try {
+          const snapInfo = await connection.getAccountInfo(snapshotPda, "confirmed");
+          cachedSnapshot = snapInfo ? decodeMarketSnapshot(Buffer.from(snapInfo.data)) : null;
+        } catch {
+          // keep previous snapshot cache
+        }
+      }
+      return cachedSnapshot ? pickStraddlingPair(reports, endTs, state.rMax, cachedSnapshot) : null;
+    },
     onPair: async (pair, deadline) => {
       if (opts.dryRun) return log("dry run; pair ready");
       if (coord) {
@@ -820,38 +882,55 @@ async function runWatch(connection, program, payer, marketPk, market, opts, coor
         if (!recorded) log("post snapshot wait timed out; resolving anyway");
         coord.stop();
       }
-      const tx = await resolveTx(program, payer, marketPk, market, pair, null);
-      tx.feePayer = payer.publicKey;
-      const latest = await connection.getLatestBlockhash("confirmed");
-      tx.recentBlockhash = latest.blockhash;
-      tx.sign(payer);
-      if (Date.now() >= deadline) return log("submission window ended");
-      const signature = utils.bytes.bs58.encode(tx.signature);
-      try {
-        await connection.sendRawTransaction(tx.serialize(), { skipPreflight: true, maxRetries: 2 });
-        log(`submitted ${signature}`);
-      } catch (e) { log(`send response uncertain ${signature}: ${e.message}`); }
-      // The global sweep re-reads chain state after this worker releases its lock.
-      const confirmDeadline = Date.now() + 30_000;
-      for (let n = 0; Date.now() < confirmDeadline; n++) {
+      const snapForTx = pair.certified && !pair.adjacent ? snapshotPda : null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (Date.now() >= deadline) return log("submission window ended");
+        const tx = await resolveTx(program, payer, marketPk, market, pair, snapForTx);
+        tx.feePayer = payer.publicKey;
+        const latest = await connection.getLatestBlockhash("confirmed");
+        tx.recentBlockhash = latest.blockhash;
+        tx.sign(payer);
+        if (Date.now() >= deadline) return log("submission window ended");
+        const rawTx = tx.serialize();
+        const signature = utils.bytes.bs58.encode(tx.signature);
         try {
-          const status = (await connection.getSignatureStatuses([signature])).value[0];
-          if (status?.err) return log(`resolve rejected: ${JSON.stringify(status.err)}`);
-          if (status && ["confirmed", "finalized"].includes(status.confirmationStatus)) {
-            const info = await connection.getAccountInfo(marketPk, "confirmed");
-            if (info) {
-              const result = decodeMarket(info.data);
-              if (result.status !== "open") {
-                await persistSettledMarket(connection, program.programId, marketPk, pair, signature, opts.feed);
-                return log(`status=${result.status} finishTs=${result.finishTs} expiryToChain=${result.finishTs - endTs}s tx=${signature}`);
+          await connection.sendRawTransaction(rawTx, { skipPreflight: true, maxRetries: 2 });
+          log(`submitted ${signature}${attempt > 0 ? " (retry)" : ""}`);
+        } catch (e) { log(`send response uncertain ${signature}: ${e.message}`); }
+        // The global sweep re-reads chain state after this worker releases its lock.
+        const confirmDeadline = Date.now() + 30_000;
+        let blockhashExpired = false;
+        for (let n = 0; Date.now() < confirmDeadline; n++) {
+          try {
+            const status = (await connection.getSignatureStatuses([signature])).value[0];
+            if (status?.err) return log(`resolve rejected: ${JSON.stringify(status.err)}`);
+            if (status && ["confirmed", "finalized"].includes(status.confirmationStatus)) {
+              const info = await connection.getAccountInfo(marketPk, "confirmed");
+              if (info) {
+                const result = decodeMarket(info.data);
+                if (result.status !== "open") {
+                  await persistSettledMarket(connection, program.programId, marketPk, pair, signature, opts.feed);
+                  return log(`status=${result.status} finishTs=${result.finishTs} expiryToChain=${result.finishTs - endTs}s tx=${signature}`);
+                }
               }
             }
-          }
-          if (n % 5 === 0 && await connection.getBlockHeight("confirmed") > latest.lastValidBlockHeight && !status) break;
-        } catch (e) { if (n % 10 === 0) log(`recheck: ${e.message}`); }
-        await pause(1200);
+            if (n > 0 && n % 2 === 0 && !status) {
+              await connection.sendRawTransaction(rawTx, { skipPreflight: true, maxRetries: 0 }).catch(() => {});
+            }
+            if (n % 5 === 0 && await connection.getBlockHeight("confirmed") > latest.lastValidBlockHeight && !status) {
+              blockhashExpired = true;
+              break;
+            }
+          } catch (e) { if (n % 10 === 0) log(`recheck: ${e.message}`); }
+          await pause(1200);
+        }
+        if (blockhashExpired && attempt === 0 && Date.now() < deadline) {
+          log(`blockhash expired for ${signature}; retrying with fresh blockhash`);
+          continue;
+        }
+        log(`result unavailable; global sweep will recheck ${signature}`);
+        return;
       }
-      log(`result unavailable; global sweep will recheck ${signature}`);
     },
   });
 }
@@ -867,8 +946,19 @@ function resolveHardTimeoutMs() {
   return envPositiveInt("SETTLE_HARD_TIMEOUT_MS", DEFAULT_HARD_TIMEOUT_MS);
 }
 
+function resolveWatchHardTimeoutMs(endTs = null, nowMs = Date.now()) {
+  const cap = envPositiveInt("SETTLE_WATCH_HARD_TIMEOUT_MS", DEFAULT_WATCH_HARD_TIMEOUT_MS);
+  if (endTs == null || !Number.isFinite(Number(endTs))) return cap;
+  const bounded = (Number(endTs) + WATCH_AFTER_SEC + 45) * 1000 - nowMs;
+  return Math.min(cap, Math.max(60_000, Math.ceil(bounded)));
+}
+
 function resolveSelfSettleSlots() {
   return Math.max(1, envPositiveInt("SETTLE_SLOT_COUNT", DEFAULT_SELF_SETTLE_SLOTS));
+}
+
+function resolveWatchSlots() {
+  return Math.max(1, envPositiveInt("SETTLE_WATCH_SLOT_COUNT", WATCH_MAX_SLOTS));
 }
 
 function resolveNormalRpcTimeoutMs() {
@@ -887,17 +977,27 @@ function fetchWithTimeout(timeoutMs) {
 }
 
 function armHardTimeout({
-  isWatch,
-  timeoutMs = resolveHardTimeoutMs(),
+  isWatch = false,
+  timeoutMs,
   log = console.error,
   onTimeout = () => process.exit(1),
 } = {}) {
-  if (isWatch) return () => {};
+  const effectiveTimeoutMs =
+    timeoutMs ?? (isWatch ? resolveWatchHardTimeoutMs() : resolveHardTimeoutMs());
+  const modeLabel = isWatch ? "watch" : "settle";
   const timer = setTimeout(() => {
-    log(`[settle] hard timeout exceeded (${timeoutMs}ms), exiting`);
+    log(`[${modeLabel}] hard timeout exceeded (${effectiveTimeoutMs}ms), exiting`);
     onTimeout();
-  }, timeoutMs);
+  }, effectiveTimeoutMs);
   return () => clearTimeout(timer);
+}
+
+async function acquireWatchSlot(slotCount = resolveWatchSlots(), lockFn = tryLock) {
+  for (let i = 0; i < slotCount; i += 1) {
+    const rel = await lockFn(`${WATCH_SLOT_PREFIX}${i}`);
+    if (rel) return rel;
+  }
+  return null;
 }
 
 async function acquireSelfSettleSlot(slotCount = resolveSelfSettleSlots(), lockFn = tryLock) {
@@ -908,9 +1008,56 @@ async function acquireSelfSettleSlot(slotCount = resolveSelfSettleSlots(), lockF
   return null;
 }
 
+async function sendAndConfirmResolveTx(connection, tx, payer) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const latest = await connection.getLatestBlockhash("confirmed");
+    tx.feePayer = payer.publicKey;
+    tx.recentBlockhash = latest.blockhash;
+    tx.signatures = [];
+    tx.sign(payer);
+    const rawTx = tx.serialize();
+    const sig = await connection.sendRawTransaction(rawTx, {
+      skipPreflight: false,
+      preflightCommitment: "confirmed",
+      maxRetries: 3,
+    });
+    try {
+      await confirmSignatureByPolling(connection, sig, {
+        lastValidBlockHeight: latest.lastValidBlockHeight,
+        commitment: "confirmed",
+        rawTx,
+        timeoutMs: 45_000,
+      });
+      return sig;
+    } catch (err) {
+      const st = await connection
+        .getSignatureStatus(sig, { searchTransactionHistory: true })
+        .catch(() => null);
+      if (
+        st &&
+        st.value &&
+        st.value.err === null &&
+        (st.value.confirmationStatus === "confirmed" ||
+          st.value.confirmationStatus === "finalized")
+      ) {
+        return sig;
+      }
+      if (attempt === 0 && /block height exceeded|Blockhash not found|timed out/i.test(String(err))) {
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error("Resolve transaction confirmation failed after retry");
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (!opts.market) usage(1);
+
+  if (opts.feed || opts.selfSettle) {
+    closeInheritedLockFds();
+  }
 
   let marketPubkey;
   try {
@@ -926,7 +1073,7 @@ async function main() {
     let releaseSlot;
     try {
       if (opts.feed) {
-        releaseSlot = await tryLock("expiry-slot-0") || await tryLock("expiry-slot-1");
+        releaseSlot = await acquireWatchSlot();
         if (!releaseSlot) return console.log("[wake] busy; global sweep will retry");
       } else if (opts.selfSettle && !opts.dryRun) {
         releaseSlot = await acquireSelfSettleSlot();
@@ -1050,125 +1197,136 @@ async function settle(opts, marketPubkey) {
   const { payer, path: walletPath } = loadKeypair(opts.keypair, opts.dryRun);
   const idl = loadIdl(programId);
 
-  const connection = new Connection(
-    rpcUrl,
-    opts.feed
-      ? {
-          commitment: "confirmed",
-          disableRetryOnRateLimit: true,
-          fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(4000) }),
-        }
-      : {
-          commitment: "confirmed",
-          fetch: fetchWithTimeout(resolveNormalRpcTimeoutMs()),
-        }
+  const connection = patchConnectionWebSocket(
+    new Connection(
+      rpcUrl,
+      opts.feed
+        ? {
+            commitment: "confirmed",
+            disableRetryOnRateLimit: true,
+            fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(4000) }),
+          }
+        : {
+            commitment: "confirmed",
+            fetch: fetchWithTimeout(resolveNormalRpcTimeoutMs()),
+          }
+    )
   );
-  const provider = new AnchorProvider(connection, new Wallet(payer), { commitment: "confirmed" });
-  const program = new Program(idl, provider);
+  try {
+    const provider = new AnchorProvider(connection, new Wallet(payer), { commitment: "confirmed" });
+    const program = new Program(idl, provider);
 
-  console.log(`Program:  ${programId.toBase58()}`);
-  console.log(`Market:   ${marketPubkey.toBase58()}`);
-  if (walletPath) console.log(`Signer:   ${payer.publicKey.toBase58()} (${walletPath})`);
+    console.log(`Program:  ${programId.toBase58()}`);
+    console.log(`Market:   ${marketPubkey.toBase58()}`);
+    if (walletPath) console.log(`Signer:   ${payer.publicKey.toBase58()} (${walletPath})`);
 
-  const marketInfo = await connection.getAccountInfo(marketPubkey, "confirmed");
-  if (!marketInfo) throw new Error(`Market account not found: ${marketPubkey.toBase58()}`);
-  if (!marketInfo.owner.equals(programId)) {
-    throw new Error(
-      `Market owner ${marketInfo.owner.toBase58()} does not match program ${programId.toBase58()}`
+    const marketInfo = await connection.getAccountInfo(marketPubkey, "confirmed");
+    if (!marketInfo) throw new Error(`Market account not found: ${marketPubkey.toBase58()}`);
+    if (!marketInfo.owner.equals(programId)) {
+      throw new Error(
+        `Market owner ${marketInfo.owner.toBase58()} does not match program ${programId.toBase58()}`
+      );
+    }
+
+    const market = decodeMarket(Buffer.from(marketInfo.data));
+    if (marketInfo.data.length !== MARKET_ACCOUNT_SIZE_V2 || !(Number(market.startTs) > 0)) {
+      console.log(
+        `[settle] skip legacy market ${marketPubkey.toBase58()} (size=${marketInfo.data.length}, startTs=${market.startTs})`
+      );
+      return;
+    }
+    console.log(`Title:    ${market.title || "(untitled)"}`);
+    console.log(`Status:   ${market.status}`);
+
+    if (market.status === "resolved") {
+      console.log(
+        `Already resolved: winner=${market.winner}, settledPrice=${formatPrice(
+          market.settledPrice,
+          market.priceDecimals
+        )}`
+      );
+      return;
+    }
+    if (market.status === "windowBurn" || market.status === "staleBurn") {
+      console.log(`Already voided (${market.status}). Tokens redeem at 0.5 collateral.`);
+      return;
+    }
+
+    if (opts.feed) {
+      const disarmWatchTimeout = armHardTimeout({
+        isWatch: true,
+        timeoutMs: resolveWatchHardTimeoutMs(market.endTs),
+      });
+      const coord = opts.dryRun ? null : createSnapshotCoordinator(market.endTs);
+      const witness = opts.dryRun ? null :
+        recordExpirySnapshots(connection, program, payer, marketPubkey, market, opts.feed, coord)
+          .catch(err => console.warn(`[snapshot] ${marketPubkey}: ${err.message}`));
+      try {
+        return await runWatch(connection, program, payer, marketPubkey, market, opts, coord);
+      } finally {
+        coord?.stop();
+        await witness;
+        disarmWatchTimeout();
+      }
+    }
+    const now = Math.floor(Date.now() / 1000);
+    if (now < market.endTs) {
+      const endIso = new Date(market.endTs * 1000).toISOString();
+      throw new Error(`Market has not expired yet (ends at ${endIso}, ${market.endTs - now}s remaining).`);
+    }
+
+    const [snapshotPda] = PublicKey.findProgramAddressSync(
+      [Buffer.from("snapshot"), marketPubkey.toBuffer()],
+      programId
     );
-  }
+    const snapshotInfo = await connection.getAccountInfo(snapshotPda, "confirmed");
+    const snapshot = snapshotInfo ? decodeMarketSnapshot(Buffer.from(snapshotInfo.data)) : null;
 
-  const market = decodeMarket(Buffer.from(marketInfo.data));
-  if (marketInfo.data.length !== MARKET_ACCOUNT_SIZE_V2 || !(Number(market.startTs) > 0)) {
-    console.log(
-      `[settle] skip legacy market ${marketPubkey.toBase58()} (size=${marketInfo.data.length}, startTs=${market.startTs})`
-    );
-    return;
-  }
-  console.log(`Title:    ${market.title || "(untitled)"}`);
-  console.log(`Status:   ${market.status}`);
+    console.log(`Scanning OCR2 state ${market.ocr2State.toBase58()} around endTs=${market.endTs}...`);
+    const found = await findStraddlingReports(connection, market.ocr2State, market.endTs, snapshot);
 
-  if (market.status === "resolved") {
+    const deltaSec = found.post.observationsTimestamp - market.endTs;
     console.log(
-      `Already resolved: winner=${market.winner}, settledPrice=${formatPrice(
-        market.settledPrice,
+      `Pre:      epoch=${found.pre.epoch} round=${found.pre.round} ts=${found.pre.observationsTimestamp} price=${formatPrice(
+        found.pre.median,
         market.priceDecimals
       )}`
     );
-    return;
-  }
-  if (market.status === "windowBurn" || market.status === "staleBurn") {
-    console.log(`Already voided (${market.status}). Tokens redeem at 0.5 collateral.`);
-    return;
-  }
-
-  if (opts.feed) {
-    const coord = opts.dryRun ? null : createSnapshotCoordinator(market.endTs);
-    const witness = opts.dryRun ? null :
-      recordExpirySnapshots(connection, program, payer, marketPubkey, market, opts.feed, coord)
-        .catch(err => console.warn(`[snapshot] ${marketPubkey}: ${err.message}`));
-    try {
-      return await runWatch(connection, program, payer, marketPubkey, market, opts, coord);
-    } finally {
-      coord?.stop();
-      await witness;
-    }
-  }
-  const now = Math.floor(Date.now() / 1000);
-  if (now < market.endTs) {
-    const endIso = new Date(market.endTs * 1000).toISOString();
-    throw new Error(`Market has not expired yet (ends at ${endIso}, ${market.endTs - now}s remaining).`);
-  }
-
-  const [snapshotPda] = PublicKey.findProgramAddressSync(
-    [Buffer.from("snapshot"), marketPubkey.toBuffer()],
-    programId
-  );
-  const snapshotInfo = await connection.getAccountInfo(snapshotPda, "confirmed");
-  const snapshot = snapshotInfo ? decodeMarketSnapshot(Buffer.from(snapshotInfo.data)) : null;
-
-  console.log(`Scanning OCR2 state ${market.ocr2State.toBase58()} around endTs=${market.endTs}...`);
-  const found = await findStraddlingReports(connection, market.ocr2State, market.endTs, snapshot);
-
-  const deltaSec = found.post.observationsTimestamp - market.endTs;
-  console.log(
-    `Pre:      epoch=${found.pre.epoch} round=${found.pre.round} ts=${found.pre.observationsTimestamp} price=${formatPrice(
-      found.pre.median,
-      market.priceDecimals
-    )}`
-  );
-  console.log(
-    `Post:     epoch=${found.post.epoch} round=${found.post.round} ts=${found.post.observationsTimestamp} (+${deltaSec}s) price=${formatPrice(
-      found.post.median,
-      market.priceDecimals
-    )}`
-  );
-  console.log(`Proof:    adjacent=${found.adjacent} snapshotCertified=${found.certified}`);
-
-  if (opts.dryRun) {
-    console.log("Dry run complete; no transaction sent.");
-    return;
-  }
-
-  const lamports = await connection.getBalance(payer.publicKey, "confirmed");
-  if (lamports < 10_000) {
-    throw new Error(
-      `Signer ${payer.publicKey.toBase58()} has insufficient SOL (${lamports} lamports) for transaction fees.`
-    );
-  }
-
-  const tx = await resolveTx(program, payer, marketPubkey, market, found, found.hasSnapshot ? snapshotPda : null);
-  const sig = await sendAndConfirmTransaction(connection, tx, [payer], { commitment: "confirmed" });
-  console.log(`Settled tx: ${sig}`);
-
-  await persistSettledMarket(connection, programId, marketPubkey, found, sig, null);
-
-  const updatedInfo = await connection.getAccountInfo(marketPubkey, "confirmed");
-  if (updatedInfo) {
-    const updated = decodeMarket(Buffer.from(updatedInfo.data));
     console.log(
-      `Result:   status=${updated.status}${updated.winner ? ` winner=${updated.winner}` : ""}`
+      `Post:     epoch=${found.post.epoch} round=${found.post.round} ts=${found.post.observationsTimestamp} (+${deltaSec}s) price=${formatPrice(
+        found.post.median,
+        market.priceDecimals
+      )}`
     );
+    console.log(`Proof:    adjacent=${found.adjacent} snapshotCertified=${found.certified}`);
+
+    if (opts.dryRun) {
+      console.log("Dry run complete; no transaction sent.");
+      return;
+    }
+
+    const lamports = await connection.getBalance(payer.publicKey, "confirmed");
+    if (lamports < 10_000) {
+      throw new Error(
+        `Signer ${payer.publicKey.toBase58()} has insufficient SOL (${lamports} lamports) for transaction fees.`
+      );
+    }
+
+    const tx = await resolveTx(program, payer, marketPubkey, market, found, found.hasSnapshot ? snapshotPda : null);
+    const sig = await sendAndConfirmResolveTx(connection, tx, payer);
+    console.log(`Settled tx: ${sig}`);
+
+    await persistSettledMarket(connection, programId, marketPubkey, found, sig, null);
+
+    const updatedInfo = await connection.getAccountInfo(marketPubkey, "confirmed");
+    if (updatedInfo) {
+      const updated = decodeMarket(Buffer.from(updatedInfo.data));
+      console.log(
+        `Result:   status=${updated.status}${updated.winner ? ` winner=${updated.winner}` : ""}`
+      );
+    }
+  } finally {
+    closeRpcConnection(connection);
   }
 }
 
@@ -1190,10 +1348,15 @@ module.exports = {
   runWatch,
   parseArgs,
   armHardTimeout,
+  resolveWatchHardTimeoutMs,
+  acquireWatchSlot,
   acquireSelfSettleSlot,
+  sendAndConfirmResolveTx,
   fetchWithTimeout,
   DEFAULT_HARD_TIMEOUT_MS,
+  DEFAULT_WATCH_HARD_TIMEOUT_MS,
   NORMAL_RPC_TIMEOUT_MS,
   SELF_SETTLE_SLOT_PREFIX,
+  WATCH_SLOT_PREFIX,
   DEFAULT_SELF_SETTLE_SLOTS,
 };

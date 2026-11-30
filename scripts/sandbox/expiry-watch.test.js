@@ -11,7 +11,15 @@ const {
   recordExpirySnapshots,
   createSnapshotCoordinator,
 } = require("../settle");
-const { tryLock, watchReports } = require("./expiry-watch");
+const {
+  WATCH_AFTER_SEC,
+  tryLock,
+  watchReports,
+  patchConnectionWebSocket,
+  closeRpcConnection,
+  confirmSignatureByPolling,
+  closeInheritedLockFds,
+} = require("./expiry-watch");
 
 test("strict epoch rollover, expiry inclusion and rejection of skipped rounds", () => {
   const report = id => parseOcr2Transmit(fs.readFileSync(path.join(__dirname,
@@ -39,12 +47,169 @@ test("an advanced counter retries an unindexed body and broadcasts only once", a
 });
 
 test("a late post leaves the window to the fallback", async () => {
-  const endTs = Date.now() / 1000 - 24.95;
+  const endTs = Date.now() / 1000 - (WATCH_AFTER_SEC - 0.05);
   await watchReports({ endTs, log: () => {}, readHead: async () => ({ id: "2/3", counter: 5 }),
     collect: async () => [],
     pick: () => ({ adjacent: true, post: { observationsTimestamp: endTs + 11 } }),
     onPair: () => assert.fail("late pair submitted"),
   });
+});
+
+test("watchReports submits a snapshot-certified nonadjacent pair within MAX_SETTLE_DELAY", async () => {
+  const endTs = Math.floor(Date.now() / 1000);
+  const pre = { epoch: 3, round: 2, observationsTimestamp: endTs - 2 };
+  const post = { epoch: 4, round: 1, observationsTimestamp: endTs + 2 };
+  const log = [];
+  let submitted = null;
+  await watchReports({
+    endTs,
+    log: (m) => log.push(m),
+    readHead: async () => ({ id: "4/1", counter: 12 }),
+    collect: async () => [pre, post],
+    pick: async () => ({ pre, post, adjacent: false, certified: true, hasSnapshot: true }),
+    onPair: async (pair) => {
+      submitted = pair;
+    },
+  });
+  assert.ok(submitted);
+  assert.equal(submitted.certified, true);
+  assert.ok(log.some((m) => m.includes("track=snapshot")));
+});
+
+test("patchConnectionWebSocket and closeRpcConnection stop Helius-style 1001 reconnect loops", () => {
+  let reconnectScheduled = 0;
+  let terminated = 0;
+  let closedWith = null;
+  const fakeTimer = setTimeout(() => {}, 60_000);
+  const fakeHeartbeat = setInterval(() => {}, 5_000);
+  const fakeIdle = setTimeout(() => {}, 5_000);
+
+  const ws = {
+    reconnect: true,
+    reconnect_timer_id: fakeTimer,
+    socket: {
+      terminate() {
+        terminated += 1;
+      },
+    },
+    setAutoReconnect(v) {
+      this.reconnect = v;
+    },
+    connect() {
+      return "connected";
+    },
+    close(code) {
+      closedWith = code;
+      // Simulate server replying with close code 1001 (Going Away) instead of 1000
+      const serverReplyCode = 1001;
+      if (serverReplyCode !== 1000 && this.reconnect) {
+        reconnectScheduled += 1;
+      }
+    },
+  };
+  const conn = {
+    _rpcWebSocket: ws,
+    _rpcWebSocketHeartbeat: fakeHeartbeat,
+    _rpcWebSocketIdleTimeout: fakeIdle,
+  };
+
+  patchConnectionWebSocket(conn);
+  // Intentional close disables auto-reconnect before server replies 1001.
+  ws.close(1000);
+  assert.equal(ws.reconnect, false);
+  assert.equal(ws.reconnect_timer_id, undefined);
+  assert.equal(reconnectScheduled, 0);
+
+  // Explicit connect re-enables auto-reconnect for active subscriptions.
+  ws.connect();
+  assert.equal(ws.reconnect, true);
+
+  // Full shutdown clears all timers, disables reconnect, closes and terminates socket.
+  closeRpcConnection(conn);
+  assert.equal(ws.reconnect, false);
+  assert.equal(closedWith, 1000);
+  assert.equal(terminated, 1);
+  assert.equal(conn._rpcWebSocketHeartbeat, null);
+  assert.equal(conn._rpcWebSocketIdleTimeout, null);
+});
+
+test("confirmSignatureByPolling confirms via HTTP, rebroadcasts rawTx, and detects expiry/errors", async () => {
+  let polls = 0;
+  let rebroadcasts = 0;
+  const okConn = {
+    confirmTransaction: () => assert.fail("must not open WebSocket confirmTransaction"),
+    getSignatureStatuses: async () => {
+      polls += 1;
+      if (polls < 4) return { value: [null] };
+      return { value: [{ err: null, confirmationStatus: "confirmed" }] };
+    },
+    getBlockHeight: async () => 100,
+    sendRawTransaction: async () => {
+      rebroadcasts += 1;
+      return "sig-ok";
+    },
+  };
+  const st = await confirmSignatureByPolling(okConn, "sig-ok", {
+    lastValidBlockHeight: 200,
+    rawTx: Buffer.from([1, 2, 3]),
+    pollIntervalMs: 1,
+    rebroadcastEveryPolls: 2,
+    sleepFn: async () => {},
+  });
+  assert.equal(st.confirmationStatus, "confirmed");
+  assert.equal(rebroadcasts, 1);
+
+  const expiredConn = {
+    getSignatureStatuses: async () => ({ value: [null] }),
+    getBlockHeight: async () => 250,
+    getSignatureStatus: async () => ({ value: null }),
+  };
+  await assert.rejects(
+    () =>
+      confirmSignatureByPolling(expiredConn, "sig-exp", {
+        lastValidBlockHeight: 200,
+        pollIntervalMs: 1,
+        sleepFn: async () => {},
+      }),
+    /block height exceeded/
+  );
+
+  const errConn = {
+    getSignatureStatuses: async () => ({ value: [{ err: { Custom: 1 }, confirmationStatus: "confirmed" }] }),
+  };
+  await assert.rejects(
+    () => confirmSignatureByPolling(errConn, "sig-err", { pollIntervalMs: 1, sleepFn: async () => {} }),
+    /Transaction failed/
+  );
+});
+
+test("closeInheritedLockFds closes only inherited .lock fds >= 3 on Linux", () => {
+  const closed = [];
+  const links = {
+    "/proc/self/fd/0": "/dev/null",
+    "/proc/self/fd/1": "/var/log/veritas-tick.log",
+    "/proc/self/fd/2": "/tmp/should-not-close.lock",
+    "/proc/self/fd/3": "/tmp/veritas-sandbox-tick.lock",
+    "/proc/self/fd/4": "anon_inode:[eventpoll]",
+    "/proc/self/fd/5": "socket:[12345]",
+    "/proc/self/fd/6": "/tmp/veritas-plan.lock (deleted)",
+    "/proc/self/fd/7": "/opt/veritas/data/veritas.db",
+  };
+  const res = closeInheritedLockFds({
+    platform: "linux",
+    procFdDir: "/proc/self/fd",
+    readdirSync: () => ["0", "1", "2", "3", "4", "5", "6", "7"],
+    readlinkSync: (p) => links[p],
+    closeSync: (fd) => closed.push(fd),
+  });
+  assert.deepEqual(closed, [3, 6]);
+  assert.deepEqual(res, [
+    { fd: 3, target: "/tmp/veritas-sandbox-tick.lock" },
+    { fd: 6, target: "/tmp/veritas-plan.lock" },
+  ]);
+
+  // Non-Linux platforms are a safe no-op.
+  assert.deepEqual(closeInheritedLockFds({ platform: "win32" }), []);
 });
 
 test("overlapping settlers exclude each other for a market", async () => {

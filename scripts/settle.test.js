@@ -9,10 +9,16 @@ const path = require("node:path");
 const { Keypair } = require("@solana/web3.js");
 const {
   armHardTimeout,
+  resolveWatchHardTimeoutMs,
+  acquireWatchSlot,
+  sendAndConfirmResolveTx,
+  runWatch,
   SELF_SETTLE_SLOT_PREFIX,
+  WATCH_SLOT_PREFIX,
   DEFAULT_SELF_SETTLE_SLOTS,
+  DEFAULT_WATCH_HARD_TIMEOUT_MS,
 } = require("./settle");
-const { tryLock } = require("./sandbox/expiry-watch");
+const { WATCH_AFTER_SEC, WATCH_MAX_SLOTS, tryLock } = require("./sandbox/expiry-watch");
 const {
   MAX_SIGNATURE_PAGES,
   fetchRulingForMarket,
@@ -37,21 +43,33 @@ function releaseLock(rel) {
   return Promise.resolve();
 }
 
-test("armHardTimeout skips --watch mode, fires in normal mode, and supports disarm", async () => {
-  let watchFired = false;
+test("armHardTimeout enforces hard timeouts in both normal and --watch modes and supports disarm", async () => {
+  let watchFired = 0;
   const watchLogs = [];
-  const disarmWatch = armHardTimeout({
+  armHardTimeout({
     isWatch: true,
-    timeoutMs: 20,
+    timeoutMs: 25,
     log: (m) => watchLogs.push(m),
     onTimeout: () => {
-      watchFired = true;
+      watchFired += 1;
     },
   });
   await new Promise((r) => setTimeout(r, 70));
+  assert.equal(watchFired, 1);
+  assert.ok(watchLogs.some((m) => m.includes("[watch] hard timeout exceeded")));
+
+  let disarmedWatchFired = false;
+  const disarmWatch = armHardTimeout({
+    isWatch: true,
+    timeoutMs: 40,
+    log: () => {},
+    onTimeout: () => {
+      disarmedWatchFired = true;
+    },
+  });
   disarmWatch();
-  assert.equal(watchFired, false);
-  assert.equal(watchLogs.length, 0);
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(disarmedWatchFired, false);
 
   let disarmedFired = false;
   const disarmEarly = armHardTimeout({
@@ -78,7 +96,268 @@ test("armHardTimeout skips --watch mode, fires in normal mode, and supports disa
   });
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(normalFired, 1);
-  assert.ok(normalLogs.some((m) => m.includes("hard timeout exceeded")));
+  assert.ok(normalLogs.some((m) => m.includes("[settle] hard timeout exceeded")));
+});
+
+test("resolveWatchHardTimeoutMs bounds watch lifetime cleanly around endTs + WATCH_AFTER_SEC", () => {
+  const nowSec = 1_800_000_000;
+  assert.equal(resolveWatchHardTimeoutMs(null, nowSec * 1000), DEFAULT_WATCH_HARD_TIMEOUT_MS);
+  // 150s pre-expiry lead -> 150 + WATCH_AFTER_SEC(60) + 45 = 255s
+  assert.equal(
+    resolveWatchHardTimeoutMs(nowSec + 150, nowSec * 1000),
+    (150 + WATCH_AFTER_SEC + 45) * 1000
+  );
+  // Already past window -> floored at 60s
+  assert.equal(resolveWatchHardTimeoutMs(nowSec - 200, nowSec * 1000), 60_000);
+  // Far future -> capped at DEFAULT_WATCH_HARD_TIMEOUT_MS
+  assert.equal(resolveWatchHardTimeoutMs(nowSec + 900, nowSec * 1000), DEFAULT_WATCH_HARD_TIMEOUT_MS);
+});
+
+test("acquireWatchSlot supports WATCH_MAX_SLOTS (4) concurrent expiry watchers", async (t) => {
+  assert.equal(WATCH_MAX_SLOTS, 4);
+  const held = [];
+  t.after(async () => {
+    for (const rel of held) await releaseLock(rel);
+  });
+  for (let i = 0; i < WATCH_MAX_SLOTS; i += 1) {
+    const rel = await acquireWatchSlot(WATCH_MAX_SLOTS);
+    assert.ok(rel, `expected slot ${WATCH_SLOT_PREFIX}${i}`);
+    held.push(rel);
+  }
+  assert.equal(await acquireWatchSlot(WATCH_MAX_SLOTS), null);
+});
+
+test("sendAndConfirmResolveTx confirms via HTTP polling without opening WebSocket confirmTransaction", async () => {
+  const { SystemProgram, Transaction } = require("@solana/web3.js");
+  const payer = Keypair.generate();
+  let sendCount = 0;
+  let statusChecks = 0;
+  const tx = new Transaction().add(
+    SystemProgram.transfer({
+      fromPubkey: payer.publicKey,
+      toPubkey: payer.publicKey,
+      lamports: 0,
+    })
+  );
+  const conn = {
+    getLatestBlockhash: async () => ({
+      blockhash: Keypair.generate().publicKey.toBase58(),
+      lastValidBlockHeight: 999,
+    }),
+    sendRawTransaction: async () => {
+      sendCount += 1;
+      return "sig-resolve-http";
+    },
+    confirmTransaction: () => assert.fail("must not call WS confirmTransaction"),
+    getSignatureStatuses: async () => {
+      statusChecks += 1;
+      return { value: [{ err: null, confirmationStatus: "confirmed" }] };
+    },
+  };
+  const sig = await sendAndConfirmResolveTx(conn, tx, payer);
+  assert.equal(sig, "sig-resolve-http");
+  assert.equal(sendCount, 1);
+  assert.equal(statusChecks, 1);
+});
+
+test("settle.js --watch exits non-zero when watch hard timeout is exceeded", async (t) => {
+  const preloadPath = path.join(os.tmpdir(), `veritas-hang-watch-${process.pid}-${Date.now()}.js`);
+  fs.writeFileSync(
+    preloadPath,
+    `globalThis.fetch = () => new Promise(() => {});\n`,
+    "utf8"
+  );
+  t.after(() => {
+    if (fs.existsSync(preloadPath)) fs.unlinkSync(preloadPath);
+  });
+
+  const marketPk = Keypair.generate().publicKey.toBase58();
+  const feedPk = Keypair.generate().publicKey.toBase58();
+  const startedAt = Date.now();
+  const res = await new Promise((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      ["-r", preloadPath, SETTLE_PATH, marketPk, "--watch", feedPk, "--dry-run", "--rpc", "http://127.0.0.1:8899"],
+      {
+        env: {
+          ...process.env,
+          SETTLE_WATCH_HARD_TIMEOUT_MS: "250",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      }
+    );
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => {
+      stdout += d.toString();
+    });
+    child.stderr.on("data", (d) => {
+      stderr += d.toString();
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      resolve({ code, stdout, stderr, elapsedMs: Date.now() - startedAt });
+    });
+  });
+
+  assert.notEqual(res.code, 0);
+  assert.ok(res.elapsedMs < 5000, `expected quick exit, took ${res.elapsedMs}ms`);
+  assert.match(res.stderr + res.stdout, /\[watch\] hard timeout exceeded/);
+});
+
+test("runWatch initial fetch captures straddling pair past >4 clutter signatures and resolves via snapshot certification on skipped round", async (t) => {
+  const { AnchorProvider, Program, Wallet } = require("@coral-xyz/anchor");
+  const { PublicKey } = require("@solana/web3.js");
+  const idl = require("../app/src/idl/prediction_market.json");
+
+  const fixturesDir = path.join(__dirname, "..", "programs", "prediction_market", "tests", "fixtures");
+  const preRaw = fs.readFileSync(path.join(fixturesDir, "e7190799_r6.bin"));
+  const postRaw = fs.readFileSync(path.join(fixturesDir, "e7190800_r2.bin")); // non-adjacent (skipped r1)
+  const digest = preRaw.subarray(1, 33);
+  const preTs = preRaw.readUInt32BE(1 + 96);
+  const postTs = postRaw.readUInt32BE(1 + 96);
+  const endTs = postTs; // preTs < endTs <= postTs and postTs - endTs === 0 <= MAX_SETTLE_DELAY
+
+  // Build synthetic OCR2 state (f=1, rMax=6, matching digest)
+  const ocr2StateData = Buffer.alloc(6920);
+  ocr2StateData.set([216, 146, 107, 94, 104, 75, 182, 177], 0);
+  ocr2StateData[272] = 1; // f = 1
+  ocr2StateData[273] = 2; // round
+  ocr2StateData.writeUInt32LE(7190800, 276); // epoch
+  digest.copy(ocr2StateData, 320);
+  const offchainCfg = Buffer.from([0x30, 0x06]); // protobuf field 6 varint = 6 (rMax)
+  offchainCfg.copy(ocr2StateData, 376);
+  ocr2StateData.writeBigUInt64LE(BigInt(offchainCfg.length), 376 + 4096);
+
+  // Build synthetic MarketSnapshot certifying (7190799, 6) -> (7190800, 2) with counter+1
+  const snapBuf = Buffer.alloc(12 + 2 * 33 + 1);
+  snapBuf.set([107, 32, 221, 188, 130, 114, 104, 28], 0);
+  snapBuf.writeUInt32LE(2, 8);
+  // entry 0: pre
+  snapBuf.writeUInt32LE(7190799, 12);
+  snapBuf.writeUInt8(6, 16);
+  snapBuf.writeUInt32LE(100, 17);
+  snapBuf.writeBigInt64LE(BigInt(preTs), 37);
+  // entry 1: post (counter = 101 === 100 + 1)
+  snapBuf.writeUInt32LE(7190800, 45);
+  snapBuf.writeUInt8(2, 49);
+  snapBuf.writeUInt32LE(101, 50);
+  snapBuf.writeBigInt64LE(BigInt(postTs), 70);
+
+  const ocr2ProgramId = new PublicKey("cjg3oHmg9uuPsP8D6g29NWvhySJkdYdAo9D25PRbKXJ");
+  const makeOcr2Tx = (raw) => ({
+    transaction: {
+      message: {
+        getAccountKeys: () => ({ get: (i) => (i === 0 ? ocr2ProgramId : PublicKey.default) }),
+        compiledInstructions: [{ programIdIndex: 0, data: raw }],
+      },
+    },
+    meta: { innerInstructions: [] },
+  });
+  const emptyTx = {
+    transaction: {
+      message: {
+        getAccountKeys: () => ({ get: () => PublicKey.default }),
+        compiledInstructions: [],
+      },
+    },
+    meta: { innerInstructions: [] },
+  };
+
+  const marketPk = Keypair.generate().publicKey;
+  const feedPk = Keypair.generate().publicKey;
+  const ocr2StatePk = Keypair.generate().publicKey;
+  const payer = Keypair.generate();
+  const programId = new PublicKey(idl.address);
+  const [snapshotPda] = PublicKey.findProgramAddressSync(
+    [Buffer.from("snapshot"), marketPk.toBuffer()],
+    programId
+  );
+
+  // Mock Date.now at endTs + 4s so runWatch starts immediately after expiry.
+  t.mock.method(Date, "now", () => (endTs + 4) * 1000);
+
+  let requestedInitialLimit = null;
+  let submittedSnapshotKey = null;
+  let sendCount = 0;
+
+  // 5 non-OCR2 clutter signatures (e.g. take_snapshot) precede pre & post — old limit=4 would miss both!
+  const sigList = [
+    { signature: "clutter-1", err: null, blockTime: endTs + 3 },
+    { signature: "clutter-2", err: null, blockTime: endTs + 3 },
+    { signature: "clutter-3", err: null, blockTime: endTs + 2 },
+    { signature: "clutter-4", err: null, blockTime: endTs + 2 },
+    { signature: "clutter-5", err: null, blockTime: endTs + 1 },
+    { signature: "sig-post", err: null, blockTime: postTs },
+    { signature: "sig-pre", err: null, blockTime: preTs },
+  ];
+  const txMap = {
+    "sig-pre": makeOcr2Tx(preRaw),
+    "sig-post": makeOcr2Tx(postRaw),
+  };
+
+  const feedHead = Buffer.alloc(232);
+  feedHead.writeUInt32LE(101, 143);
+
+  const connection = {
+    getAccountInfo: async (pk) => {
+      if (pk.equals(ocr2StatePk)) return { data: ocr2StateData };
+      if (pk.equals(snapshotPda)) return { data: snapBuf };
+      if (pk.equals(marketPk)) {
+        // Return resolved v2 market buffer so confirmation finishes immediately
+        const mBuf = Buffer.alloc(415);
+        mBuf.set([219, 190, 213, 55, 0, 227, 198, 154], 0);
+        mBuf.writeBigUInt64LE(BigInt(endTs), 8);
+        mBuf[129] = 1; // status = resolved
+        mBuf[162] = 1; // winner = Some(Yes)
+        mBuf[163] = 0;
+        mBuf.writeBigUInt64LE(BigInt(endTs + 5), 229); // finishTs
+        mBuf.writeBigInt64LE(BigInt(endTs - 900), 319); // startTs
+        mBuf.writeBigInt64LE(BigInt(endTs), 327); // endTs
+        return { data: mBuf };
+      }
+      return null;
+    },
+    getMultipleAccountsInfo: async () => [{ data: feedHead }, { data: ocr2StateData }],
+    getSignaturesForAddress: async (_addr, opts) => {
+      if (!opts.until) {
+        requestedInitialLimit = opts.limit;
+        return sigList.slice(0, opts.limit);
+      }
+      return [];
+    },
+    getTransaction: async (sig) => txMap[sig] || emptyTx,
+    getLatestBlockhash: async () => ({
+      blockhash: Keypair.generate().publicKey.toBase58(),
+      lastValidBlockHeight: 999,
+    }),
+    sendRawTransaction: async (bytes) => {
+      const { Transaction } = require("@solana/web3.js");
+      const parsed = Transaction.from(bytes);
+      const resolveIx = parsed.instructions.at(-1);
+      submittedSnapshotKey = resolveIx.keys[2].pubkey;
+      sendCount += 1;
+      return "sig-resolved-snap";
+    },
+    getSignatureStatuses: async () => ({
+      value: [{ err: null, confirmationStatus: "confirmed" }],
+    }),
+  };
+
+  const program = new Program(idl, new AnchorProvider(connection, new Wallet(payer), {}));
+  await runWatch(
+    connection,
+    program,
+    payer,
+    marketPk,
+    { endTs, ocr2State: ocr2StatePk },
+    { feed: feedPk, dryRun: false },
+    null
+  );
+
+  assert.ok(requestedInitialLimit >= 20, `expected expanded initial limit, got ${requestedInitialLimit}`);
+  assert.equal(sendCount, 1);
+  assert.ok(submittedSnapshotKey && submittedSnapshotKey.equals(snapshotPda), "must pass snapshot PDA for certified pair");
 });
 
 test("ordinary settle.js exits non-zero with timeout marker when hard timeout is exceeded", async (t) => {

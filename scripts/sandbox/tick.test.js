@@ -12,12 +12,16 @@ const {
   DEFAULT_SEED_MIN_USDT,
   DEFAULT_SETTLE_MAX_TOTAL_PROCS,
   DEFAULT_SETTLE_SLOTS,
+  DEFAULT_SETTLE_WATCH_STALE_MAX_AGE_SEC,
   MARKET_ACCOUNT_SIZE,
   MARKET_ACCOUNT_SIZE_V2,
   MAX_ARCHIVED_MARKETS,
   PLAN_ONLY_PRE_OPEN_LEAD_SEC,
   RESOLVE_WINDOW_SEC,
   SELF_SETTLE_SLOT_PREFIX,
+  WATCH_LOOKAHEAD_SEC,
+  WATCH_MAX_SLOTS,
+  WATCH_SPAWN_GRACE_SEC,
   classifySettleProcess,
   computeStaggeredExpiry,
   defaultTitleForAsset,
@@ -37,6 +41,7 @@ const {
   scheduleExpiredSettlements,
   selectExpiredSettleEntries,
   selectWatchEntries,
+  sendAndConfirm,
   settleRetryCooldownSec,
   shouldCreateInRun,
   slotOffsetSec,
@@ -51,13 +56,18 @@ test("defaultTitleForAsset formats minute and hour/day durations compatibly", ()
   assert.equal(defaultTitleForAsset("SOL/USD", 86_400), "SOL/USD at or above opening price in 24 hours?");
 });
 
-test("selectWatchEntries and selectExpiredSettleEntries cover expired line markets for self-sweep settlement", () => {
+test("selectWatchEntries and selectExpiredSettleEntries cover expired and 3-min upcoming line markets", () => {
   const now = 1_800_000_000;
+  assert.equal(WATCH_LOOKAHEAD_SEC, 180);
+  assert.equal(WATCH_SPAWN_GRACE_SEC, 25);
+  assert.equal(WATCH_MAX_SLOTS, 4);
+
   const entries = [
-    { address: "upcoming", status: "open", expiry: now + 300, endTs: now + 300 },
+    { address: "upcomingFar", status: "open", expiry: now + 300, endTs: now + 300 },
+    { address: "upcomingEthLink2m25", status: "open", expiry: now + 145, endTs: now + 145 },
     { address: "watch1", status: "open", expiry: now + 30, endTs: now + 30 },
     { address: "watch2", status: "open", expiry: now - 10, endTs: now - 10 },
-    { address: "watchOverflow", status: "open", expiry: now - 12, endTs: now - 12 },
+    { address: "watch3", status: "open", expiry: now - 12, endTs: now - 12 },
     { address: "expired1m", status: "open", expiry: now - 60, endTs: now - 60 },
     { address: "expiredOld", status: "open", expiry: now - 400, endTs: now - 400 },
     { address: "pastWindow", status: "open", expiry: now - RESOLVE_WINDOW_SEC - 5, endTs: now - RESOLVE_WINDOW_SEC - 5 },
@@ -65,11 +75,14 @@ test("selectWatchEntries and selectExpiredSettleEntries cover expired line marke
   ];
 
   const watchDue = selectWatchEntries(entries, now);
-  assert.deepEqual(watchDue.map((e) => e.address), ["watchOverflow", "watch2"]);
+  assert.deepEqual(
+    watchDue.map((e) => e.address),
+    ["watch3", "watch2", "watch1", "upcomingEthLink2m25"]
+  );
 
   const watchedSet = new Set(watchDue.map((e) => e.address));
   const settleDue = selectExpiredSettleEntries(entries, now, 4, watchedSet);
-  // Both recently expired (>25s) and overflow expired (>4s, not in top-2 watch batch) are self-swept newest-first.
+  // Expired markets past watch grace (>25s) are self-swept newest-first.
   assert.deepEqual(settleDue.map((e) => e.address), ["expired1m", "expiredOld"]);
 
   // Past-window (>48h) and non-open markets are excluded (left to settle-all voiding).
@@ -79,9 +92,11 @@ test("selectWatchEntries and selectExpiredSettleEntries cover expired line marke
 test("selectExpiredSettleEntries picks up newly expired markets left out when watch cap is full", () => {
   const now = 1_800_000_000;
   const entries = [
-    { address: "w1", status: "open", expiry: now - 15, endTs: now - 15 },
-    { address: "w2", status: "open", expiry: now - 10, endTs: now - 10 },
-    { address: "w3", status: "open", expiry: now - 5, endTs: now - 5 },
+    { address: "w1", status: "open", expiry: now - 20, endTs: now - 20 },
+    { address: "w2", status: "open", expiry: now - 15, endTs: now - 15 },
+    { address: "w3", status: "open", expiry: now - 12, endTs: now - 12 },
+    { address: "w4", status: "open", expiry: now - 8, endTs: now - 8 },
+    { address: "w5", status: "open", expiry: now - 5, endTs: now - 5 },
   ];
   const watchDue = selectWatchEntries(entries, now);
   const settleDue = selectExpiredSettleEntries(
@@ -90,8 +105,57 @@ test("selectExpiredSettleEntries picks up newly expired markets left out when wa
     4,
     new Set(watchDue.map((e) => e.address))
   );
-  assert.deepEqual(watchDue.map((e) => e.address), ["w1", "w2"]);
-  assert.deepEqual(settleDue.map((e) => e.address), ["w3"]);
+  assert.deepEqual(watchDue.map((e) => e.address), ["w1", "w2", "w3", "w4"]);
+  assert.deepEqual(settleDue.map((e) => e.address), ["w5"]);
+});
+
+test("6-slot grid markets (including ETH/LINK :X2:25 and :X7:25) each get 3 consecutive 1-minute watch chances before expiry", () => {
+  const assets = parseAssets("btc,eth,sol,link");
+  // Sample one full 15-minute cycle (6 slots spaced every 150s)
+  const base = 1_796_020_800; // exact :00:00Z
+  const cycleMarkets = [0, 1, 2, 3, 4, 5].map((idx) => {
+    const expiry = base + idx * 150 + 145; // :02:25, :04:55, :07:25, :09:55, :12:25, :14:55
+    const asset = gridAssetForExpiry(assets, expiry, 900, 6).key;
+    return { address: `${asset}-${idx}`, asset, status: "open", expiry, endTs: expiry };
+  });
+
+  for (const m of cycleMarkets) {
+    let preExpiryHits = 0;
+    for (let t = base - 180; t < m.expiry; t += 60) {
+      const selected = selectWatchEntries(cycleMarkets, t);
+      if (selected.some((e) => e.address === m.address)) preExpiryHits += 1;
+    }
+    assert.ok(
+      preExpiryHits >= 3,
+      `expected >=3 pre-expiry 1-min tick chances for ${m.address} (mod60=${m.expiry % 60}), got ${preExpiryHits}`
+    );
+  }
+});
+
+test("sendAndConfirm confirms via HTTP polling without touching WebSocket confirmTransaction", async () => {
+  const { SystemProgram } = require("@solana/web3.js");
+  const payer = Keypair.generate();
+  let polls = 0;
+  const fakeConn = {
+    getLatestBlockhash: async () => ({
+      blockhash: Keypair.generate().publicKey.toBase58(),
+      lastValidBlockHeight: 500,
+    }),
+    sendRawTransaction: async () => "5kYqiNCqbyAFqDqGgBjEnqRf9aTaFhc1qtEJHHcUYtE4zARPxqeLFuzh2hg83PUoSsBoGQt5zymBEmZfXdUGMNr6",
+    confirmTransaction: () => assert.fail("sendAndConfirm must not use WS confirmTransaction"),
+    getSignatureStatuses: async () => {
+      polls += 1;
+      return { value: [{ err: null, confirmationStatus: "confirmed" }] };
+    },
+  };
+  const ix = SystemProgram.transfer({
+    fromPubkey: payer.publicKey,
+    toPubkey: payer.publicKey,
+    lamports: 0,
+  });
+  const sig = await sendAndConfirm(fakeConn, payer, [ix]);
+  assert.equal(polls, 1);
+  assert.ok(sig);
 });
 
 test("resolveAssetForEntry falls back to ASSET_CATALOG when cfg.assets omits an asset", () => {
@@ -236,7 +300,8 @@ test("scheduleExpiredSettlements respects total settle.js process guardrail", as
   assert.equal(spawns, 0);
 });
 
-test("classifySettleProcess and reapStaleSettleProcesses strictly target old ordinary settle.js only", () => {
+test("classifySettleProcess and reapStaleSettleProcesses reap stale ordinary and zombie watch workers while sparing active ones", () => {
+  assert.equal(DEFAULT_SETTLE_WATCH_STALE_MAX_AGE_SEC, 600);
   assert.deepEqual(
     classifySettleProcess(["/usr/bin/node", "/opt/veritas/scripts/settle.js", "MKT1", "--self-settle"]),
     {
@@ -264,17 +329,22 @@ test("classifySettleProcess and reapStaleSettleProcesses strictly target old ord
   const fakeList = [
     { pid: 101, uid: 1000, elapsedSec: 650, isSettle: true, isWatch: false, isOrdinary: true, scriptArg: "/opt/veritas/scripts/settle.js" },
     { pid: 102, uid: 1000, elapsedSec: 590, isSettle: true, isWatch: false, isOrdinary: true, scriptArg: "/opt/veritas/scripts/settle.js" },
-    { pid: 103, uid: 1000, elapsedSec: 900, isSettle: true, isWatch: true, isOrdinary: false, scriptArg: "/opt/veritas/scripts/settle.js" },
+    { pid: 103, uid: 1000, elapsedSec: 300, isSettle: true, isWatch: true, isOrdinary: false, scriptArg: "/opt/veritas/scripts/settle.js" },
+    { pid: 105, uid: 1000, elapsedSec: 900, isSettle: true, isWatch: true, isOrdinary: false, scriptArg: "/opt/veritas/scripts/settle.js" },
     { pid: 104, uid: 9999, elapsedSec: 900, isSettle: true, isWatch: false, isOrdinary: true, scriptArg: "/opt/veritas/scripts/settle.js" },
   ];
   const out = reapStaleSettleProcesses({
     maxAgeSec: 600,
+    watchMaxAgeSec: 600,
     myUid: 1000,
     listProcesses: () => fakeList,
     killProcess: (pid, sig) => killed.push({ pid, sig }),
   });
-  assert.deepEqual(killed, [{ pid: 101, sig: "SIGTERM" }]);
-  assert.deepEqual(out.killedPids, [101]);
+  assert.deepEqual(killed, [
+    { pid: 101, sig: "SIGTERM" },
+    { pid: 105, sig: "SIGTERM" },
+  ]);
+  assert.deepEqual(out.killedPids, [101, 105]);
   assert.deepEqual(
     out.remainingProcs.map((p) => p.pid),
     [102, 103, 104]

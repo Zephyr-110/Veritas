@@ -24,6 +24,7 @@ const {
   batchSyncOpenMarkets,
   buildCreateMarketIxs,
   buildUserBetOnIxs,
+  closeRpcConnection,
   createRpcConnection,
   decodeChainlinkFeed,
   defaultTitleForAsset,
@@ -114,6 +115,7 @@ function getDailyConfig() {
     settleMaxSlots: Math.max(1, Math.round(envNum("SANDBOX_SETTLE_MAX_SLOTS", 4))),
     settleMaxTotalProcs: Math.max(1, Math.round(envNum("SANDBOX_SETTLE_MAX_TOTAL_PROCS", 12))),
     settleStaleMaxAgeSec: Math.max(60, Math.round(envNum("SANDBOX_SETTLE_STALE_MAX_AGE_SEC", 600))),
+    settleWatchStaleMaxAgeSec: Math.max(120, Math.round(envNum("SANDBOX_SETTLE_WATCH_STALE_MAX_AGE_SEC", 600))),
     recycleFunds: envBool("SANDBOX_RECYCLE_FUNDS", true),
     minSolLamports: Math.max(0, Math.round(envNum("SANDBOX_MIN_SOL_LAMPORTS", 30_000_000))),
     activeFile: envStr(["SANDBOX_ACTIVE_FILE"], ""),
@@ -260,158 +262,162 @@ async function runDailyTick({ forceOpen = false } = {}) {
   const settleScriptPath = resolveSettleScript();
   const payer = loadKeypair(cfg.walletPath);
   const connection = createRpcConnection(cfg.rpcUrl);
-  const provider = new AnchorProvider(connection, new Wallet(payer), { commitment: "confirmed" });
-  const program = new Program(idl, provider);
+  try {
+    const provider = new AnchorProvider(connection, new Wallet(payer), { commitment: "confirmed" });
+    const program = new Program(idl, provider);
 
-  const state = loadState(cfg.statePath);
-  const nowSec = Math.floor(Date.now() / 1000);
+    const state = loadState(cfg.statePath);
+    const nowSec = Math.floor(Date.now() / 1000);
 
-  // 1. Sync existing open daily markets and run immediate self-sweep settlement
-  await batchSyncOpenMarkets(connection, state, nowSec);
-  await saveState(cfg.statePath, state);
-  const watchDue = selectWatchEntries(state.markets, nowSec);
-  scheduleWatches(cfg, settleScriptPath, watchDue, nowSec);
-  const watchedAddrs = new Set(watchDue.map((e) => e.address));
-  const settledDue = await scheduleExpiredSettlements(
-    cfg,
-    settleScriptPath,
-    state.markets,
-    nowSec,
-    watchedAddrs
-  );
-  if (settledDue.length > 0) await saveState(cfg.statePath, state);
+    // 1. Sync existing open daily markets and run immediate self-sweep settlement
+    await batchSyncOpenMarkets(connection, state, nowSec);
+    await saveState(cfg.statePath, state);
+    const watchDue = selectWatchEntries(state.markets, nowSec);
+    scheduleWatches(cfg, settleScriptPath, watchDue, nowSec);
+    const watchedAddrs = new Set(watchDue.map((e) => e.address));
+    const settledDue = await scheduleExpiredSettlements(
+      cfg,
+      settleScriptPath,
+      state.markets,
+      nowSec,
+      watchedAddrs
+    );
+    if (settledDue.length > 0) await saveState(cfg.statePath, state);
 
-  // 2. Check whether today's fixed-time 24h slot should open
-  const slot = computeDailySlot(
-    nowSec,
-    cfg.openHourUtc,
-    cfg.openMinuteUtc,
-    cfg.assets,
-    cfg.durationSec
-  );
-  const gate = shouldOpenDailySlot({
-    nowSec,
-    slot,
-    openWindowSec: cfg.openWindowSec,
-    state,
-    forceOpen,
-  });
+    // 2. Check whether today's fixed-time 24h slot should open
+    const slot = computeDailySlot(
+      nowSec,
+      cfg.openHourUtc,
+      cfg.openMinuteUtc,
+      cfg.assets,
+      cfg.durationSec
+    );
+    const gate = shouldOpenDailySlot({
+      nowSec,
+      slot,
+      openWindowSec: cfg.openWindowSec,
+      state,
+      forceOpen,
+    });
 
-  if (!gate.open) {
-    console.log(`[daily] slot=${slot.slotKey} asset=${slot.asset.key} skipped (${gate.reason}).`);
-  } else if (!isActiveWindowOpen(cfg, nowSec)) {
-    console.log("[daily] Outside SANDBOX_ACTIVE_FILE activity window; skipping creation.");
-  } else {
-    const mintMeta = await fetchMintMeta(connection, cfg.collateralMint);
-    const scale = 10 ** mintMeta.decimals;
-    const seedAtoms = BigInt(Math.round(cfg.seedUsdt * scale));
-    const betAtoms = cfg.betUsdt > 0 ? BigInt(Math.round(cfg.betUsdt * scale)) : 0n;
-    if (seedAtoms <= 1_000_000n) {
-      throw new Error("DAILY_SEED_USDT must produce > 1,000,000 raw collateral units");
-    }
+    if (!gate.open) {
+      console.log(`[daily] slot=${slot.slotKey} asset=${slot.asset.key} skipped (${gate.reason}).`);
+    } else if (!isActiveWindowOpen(cfg, nowSec)) {
+      console.log("[daily] Outside SANDBOX_ACTIVE_FILE activity window; skipping creation.");
+    } else {
+      const mintMeta = await fetchMintMeta(connection, cfg.collateralMint);
+      const scale = 10 ** mintMeta.decimals;
+      const seedAtoms = BigInt(Math.round(cfg.seedUsdt * scale));
+      const betAtoms = cfg.betUsdt > 0 ? BigInt(Math.round(cfg.betUsdt * scale)) : 0n;
+      if (seedAtoms <= 1_000_000n) {
+        throw new Error("DAILY_SEED_USDT must produce > 1,000,000 raw collateral units");
+      }
 
-    const creatorCollateralAta = ataOf(cfg.collateralMint, payer.publicKey, mintMeta.tokenProgram);
-    let [solLamports, usdtBal] = await Promise.all([
-      connection.getBalance(payer.publicKey, "confirmed"),
-      safeTokenAmount(connection, creatorCollateralAta, mintMeta.tokenProgram),
-    ]);
-
-    if (
-      cfg.recycleFunds &&
-      (usdtBal.amount < seedAtoms + betAtoms || solLamports < cfg.minSolLamports)
-    ) {
-      await recycleFinalizedEntries(connection, program, payer, cfg, state);
-      [solLamports, usdtBal] = await Promise.all([
+      const creatorCollateralAta = ataOf(cfg.collateralMint, payer.publicKey, mintMeta.tokenProgram);
+      let [solLamports, usdtBal] = await Promise.all([
         connection.getBalance(payer.publicKey, "confirmed"),
         safeTokenAmount(connection, creatorCollateralAta, mintMeta.tokenProgram),
       ]);
-    }
 
-    if (solLamports < cfg.minSolLamports) {
-      console.warn(
-        `[daily] Operator SOL balance ${solLamports} lamports is below SANDBOX_MIN_SOL_LAMPORTS (${cfg.minSolLamports}); skipping creation.`
-      );
-    } else if (usdtBal.amount < seedAtoms + betAtoms) {
-      console.warn(
-        `[daily] Collateral balance ${usdtBal.amount} below ${seedAtoms + betAtoms}; cannot open ${slot.asset.symbol}.`
-      );
-    } else {
-      const feedInfo = await connection.getAccountInfo(slot.asset.feed, "confirmed");
-      if (!feedInfo) {
-        console.warn(`[daily] Chainlink feed account not found for ${slot.asset.symbol}`);
-      } else {
-        const feed = decodeChainlinkFeed(Buffer.from(feedInfo.data));
-        const title = defaultTitleForAsset(slot.asset.symbol, cfg.durationSec);
-        const marketId = Array.from(crypto.randomBytes(MARKET_ID_BYTES));
-        const prediction = encodePrediction(title);
+      if (
+        cfg.recycleFunds &&
+        (usdtBal.amount < seedAtoms + betAtoms || solLamports < cfg.minSolLamports)
+      ) {
+        await recycleFinalizedEntries(connection, program, payer, cfg, state);
+        [solLamports, usdtBal] = await Promise.all([
+          connection.getBalance(payer.publicKey, "confirmed"),
+          safeTokenAmount(connection, creatorCollateralAta, mintMeta.tokenProgram),
+        ]);
+      }
 
-        const { pdas, ixs: createIxs } = await buildCreateMarketIxs(program, {
-          creator: payer.publicKey,
-          collateralMint: cfg.collateralMint,
-          ocr2State: slot.asset.ocr2State,
-          marketId,
-          prediction,
-          expiry: slot.expiry,
-          collateralAmount: seedAtoms,
-          threshold: feed.answer,
-          settleAbove: true,
-          tokenProgram: mintMeta.tokenProgram,
-        });
-
-        const createSig = await sendAndConfirm(connection, payer, createIxs);
-        const marketAddr = pdas.market.toBase58();
-        const entry = {
-          address: marketAddr,
-          asset: slot.asset.key,
-          dailySlot: slot.slotKey,
-          idHex: Buffer.from(marketId).toString("hex"),
-          title,
-          expiry: slot.expiry,
-          threshold: feed.answer.toString(),
-          priceDecimals: feed.decimals,
-          status: "open",
-          winner: null,
-          createdAt: nowSec,
-          createTx: createSig,
-          betSide: null,
-          betTx: null,
-          recycled: false,
-        };
-        state.markets.push(entry);
-        const today = utcDayKey(nowSec);
-        state.dailyCounts[today] = Number(state.dailyCounts[today] || 0) + 1;
-        await saveState(cfg.statePath, state);
-        console.log(
-          `[daily:create] slot=${slot.slotKey} (${slot.asset.symbol}) ${marketAddr} expiry=${slot.expiry} seed=${cfg.seedUsdt} USDT tx=${createSig}`
+      if (solLamports < cfg.minSolLamports) {
+        console.warn(
+          `[daily] Operator SOL balance ${solLamports} lamports is below SANDBOX_MIN_SOL_LAMPORTS (${cfg.minSolLamports}); skipping creation.`
         );
-        await persistCreatedMarketToDb(connection, cfg.programId, pdas.market, nowSec);
+      } else if (usdtBal.amount < seedAtoms + betAtoms) {
+        console.warn(
+          `[daily] Collateral balance ${usdtBal.amount} below ${seedAtoms + betAtoms}; cannot open ${slot.asset.symbol}.`
+        );
+      } else {
+        const feedInfo = await connection.getAccountInfo(slot.asset.feed, "confirmed");
+        if (!feedInfo) {
+          console.warn(`[daily] Chainlink feed account not found for ${slot.asset.symbol}`);
+        } else {
+          const feed = decodeChainlinkFeed(Buffer.from(feedInfo.data));
+          const title = defaultTitleForAsset(slot.asset.symbol, cfg.durationSec);
+          const marketId = Array.from(crypto.randomBytes(MARKET_ID_BYTES));
+          const prediction = encodePrediction(title);
 
-        if (betAtoms > 0n) {
-          const side = state.nextBetSide === "no" ? "no" : "yes";
-          const betIxs = await buildUserBetOnIxs(program, {
-            market: pdas.market,
-            pdas,
-            signer: payer.publicKey,
+          const { pdas, ixs: createIxs } = await buildCreateMarketIxs(program, {
+            creator: payer.publicKey,
             collateralMint: cfg.collateralMint,
+            ocr2State: slot.asset.ocr2State,
+            marketId,
+            prediction,
+            expiry: slot.expiry,
+            collateralAmount: seedAtoms,
+            threshold: feed.answer,
+            settleAbove: true,
             tokenProgram: mintMeta.tokenProgram,
-            collateralAmount: betAtoms,
-            side,
-            minOut: betAtoms / 2n,
           });
-          const betSig = await sendAndConfirm(connection, payer, betIxs);
-          entry.betSide = side;
-          entry.betTx = betSig;
-          state.nextBetSide = side === "yes" ? "no" : "yes";
+
+          const createSig = await sendAndConfirm(connection, payer, createIxs);
+          const marketAddr = pdas.market.toBase58();
+          const entry = {
+            address: marketAddr,
+            asset: slot.asset.key,
+            dailySlot: slot.slotKey,
+            idHex: Buffer.from(marketId).toString("hex"),
+            title,
+            expiry: slot.expiry,
+            threshold: feed.answer.toString(),
+            priceDecimals: feed.decimals,
+            status: "open",
+            winner: null,
+            createdAt: nowSec,
+            createTx: createSig,
+            betSide: null,
+            betTx: null,
+            recycled: false,
+          };
+          state.markets.push(entry);
+          const today = utcDayKey(nowSec);
+          state.dailyCounts[today] = Number(state.dailyCounts[today] || 0) + 1;
           await saveState(cfg.statePath, state);
-          console.log(`[daily:bet] (${slot.asset.symbol}) ${marketAddr} side=${side} amount=${cfg.betUsdt} USDT tx=${betSig}`);
+          console.log(
+            `[daily:create] slot=${slot.slotKey} (${slot.asset.symbol}) ${marketAddr} expiry=${slot.expiry} seed=${cfg.seedUsdt} USDT tx=${createSig}`
+          );
           await persistCreatedMarketToDb(connection, cfg.programId, pdas.market, nowSec);
+
+          if (betAtoms > 0n) {
+            const side = state.nextBetSide === "no" ? "no" : "yes";
+            const betIxs = await buildUserBetOnIxs(program, {
+              market: pdas.market,
+              pdas,
+              signer: payer.publicKey,
+              collateralMint: cfg.collateralMint,
+              tokenProgram: mintMeta.tokenProgram,
+              collateralAmount: betAtoms,
+              side,
+              minOut: betAtoms / 2n,
+            });
+            const betSig = await sendAndConfirm(connection, payer, betIxs);
+            entry.betSide = side;
+            entry.betTx = betSig;
+            state.nextBetSide = side === "yes" ? "no" : "yes";
+            await saveState(cfg.statePath, state);
+            console.log(`[daily:bet] (${slot.asset.symbol}) ${marketAddr} side=${side} amount=${cfg.betUsdt} USDT tx=${betSig}`);
+            await persistCreatedMarketToDb(connection, cfg.programId, pdas.market, nowSec);
+          }
         }
       }
     }
-  }
 
-  if (cfg.recycleFunds) {
-    await recycleFinalizedEntries(connection, program, payer, cfg, state);
+    if (cfg.recycleFunds) {
+      await recycleFinalizedEntries(connection, program, payer, cfg, state);
+    }
+  } finally {
+    closeRpcConnection(connection);
   }
 }
 

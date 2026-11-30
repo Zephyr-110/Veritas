@@ -96,9 +96,9 @@ Run both scripts every minute with `flock` to prevent overlapping runs (replacin
 SHELL=/bin/bash
 PATH=/usr/local/bin:/usr/bin:/bin
 
-* * * * * flock -n /tmp/veritas-sandbox-tick.lock env SOLANA_RPC=https://api.devnet.solana.com WALLET_PATH=/opt/veritas/operator.json /usr/bin/node /opt/veritas/scripts/sandbox/tick.js >> /var/log/veritas-tick.log 2>&1
-* * * * * flock -n /tmp/veritas-daily-tick.lock env SOLANA_RPC=https://api.devnet.solana.com WALLET_PATH=/opt/veritas/operator.json /usr/bin/node /opt/veritas/scripts/sandbox/daily.js >> /var/log/veritas-daily.log 2>&1
-* * * * * flock -n /tmp/veritas-settle-all.lock env SOLANA_RPC=https://api.devnet.solana.com WALLET_PATH=/opt/veritas/operator.json /usr/bin/node /opt/veritas/scripts/sandbox/settle-all.js >> /var/log/veritas-settle.log 2>&1
+* * * * * flock -n -o /tmp/veritas-sandbox-tick.lock env SOLANA_RPC=https://api.devnet.solana.com WALLET_PATH=/opt/veritas/operator.json /usr/bin/node /opt/veritas/scripts/sandbox/tick.js >> /var/log/veritas-tick.log 2>&1
+* * * * * flock -n -o /tmp/veritas-daily-tick.lock env SOLANA_RPC=https://api.devnet.solana.com WALLET_PATH=/opt/veritas/operator.json /usr/bin/node /opt/veritas/scripts/sandbox/daily.js >> /var/log/veritas-daily.log 2>&1
+*/5 * * * * flock -n -o /tmp/veritas-settle-all.lock env SOLANA_RPC=https://api.devnet.solana.com WALLET_PATH=/opt/veritas/operator.json /usr/bin/node /opt/veritas/scripts/sandbox/settle-all.js >> /var/log/veritas-settle.log 2>&1
 ```
 
 Or run `settle-all.js --loop` as a lightweight systemd service for 15-second settlement cadence:
