@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { FEEDS, formatFeedPrice } from "@/lib/feeds";
 import { chartPair, fetch24hSparkline, type SparklineData } from "@/lib/chart";
 import { isQuoteStale } from "@/lib/chainlink";
+import { playIntroCascade } from "@/lib/intro";
 import type { FeedKey } from "@/lib/types";
 import { useFeeds } from "@/hooks/use-feeds";
 import { useNow } from "@/hooks/use-now";
@@ -138,6 +139,8 @@ function useFeedSparklines(keys: FeedKey[]): Partial<Record<FeedKey, SparklineDa
   return data ?? {};
 }
 
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
 export function PricePanel() {
   const { quotes, ready, error, retry } = useFeeds();
   useNow(1000);
@@ -148,12 +151,18 @@ export function PricePanel() {
   });
   const anyStale = visible.some((feed) => isQuoteStale(quotes[feed.key], nowMs));
   const sparklines = useFeedSparklines(visible.map((f) => f.key));
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useIsomorphicLayoutEffect(() => {
+    if (!ready || !visible.length || !listRef.current) return;
+    playIntroCascade("prices", listRef.current.querySelectorAll(".home-prices-row"));
+  }, [ready, visible.length]);
 
   if (!ready) return <PricePanelSkeleton />;
 
   if (!visible.length) {
     return (
-      <aside onMouseMove={onSpot} className="surface home-prices panel-float panel-in">
+      <aside onMouseMove={onSpot} className="surface home-prices panel-float">
         <div className="home-prices-head">
           <span className="home-kicker flex items-center gap-2">
             <span className="h-1.5 w-1.5 rounded-full bg-[var(--warn)]" />
@@ -178,7 +187,7 @@ export function PricePanel() {
   }
 
   return (
-    <aside onMouseMove={onSpot} className="surface home-prices panel-float panel-in">
+    <aside onMouseMove={onSpot} className="surface home-prices panel-float">
       <div className="home-prices-head">
         <span className="home-kicker flex items-center gap-2">
           <span
@@ -193,7 +202,7 @@ export function PricePanel() {
           <StableText k="home.pricesSrc" align="end" />
         </span>
       </div>
-      <div>
+      <div ref={listRef}>
         {visible.map((feed) => {
           const q = quotes[feed.key];
           const stale = isQuoteStale(q, nowMs);

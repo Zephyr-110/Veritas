@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, type CSSProperties } from "react";
 import { useMarketPhaseTime, useMarketsPage } from "@/hooks/use-markets";
+import { releaseIntroWhenDone } from "@/lib/intro";
 import {
   listSection,
   marketKind,
@@ -36,7 +37,12 @@ export default function HomePage() {
   const now = useMarketPhaseTime(liveQuery.markets);
   const t = useT();
   const locale = useLocale();
+  const rootRef = useRef<HTMLDivElement>(null);
   const mountedNow = now > 0;
+
+  useEffect(() => {
+    releaseIntroWhenDone(rootRef.current);
+  }, []);
 
   const live = useMemo(
     () =>
@@ -92,30 +98,30 @@ export default function HomePage() {
       : `${feesLead.zh}${feesHelp.zh}${feesTail.zh}`;
 
   return (
-    <div className="relative">
+    <div ref={rootRef} className="relative">
       <section className="home-hero">
         <div className="home-hero-grid">
           <div className="hero-left">
             <div id="masthead" className="masthead">
-              <div className="fade-in flex items-center justify-start gap-2 text-[12px] font-medium tracking-[0.12em] text-zinc-400">
+              <div className="intro-fade flex items-center justify-start gap-2 text-[12px] font-medium tracking-[0.12em] text-zinc-400">
                 <span className="live-dot h-1.5 w-1.5 rounded-full bg-[var(--yes)]" />
                 <StableText k="home.badge" />
               </div>
               <h1 className="mt-4">
                 <span className="line-mask">
-                  <span className="line-inner mh-title" style={{ animationDelay: "40ms" }}>
+                  <span className="line-inner mh-title">
                     <StableText k="home.titleA" align="start" />
                   </span>
                 </span>
                 <span className="line-mask">
-                  <span className="line-inner mh-title" style={{ animationDelay: "90ms" }}>
+                  <span className="line-inner mh-title" style={{ animationDelay: "70ms" }}>
                     <StableText k="home.titleB" align="start" />
                   </span>
                 </span>
               </h1>
             </div>
             <div className="mt-6 flex flex-col items-start">
-              <p className="home-sub rise-in text-left" style={{ animationDelay: "130ms" }}>
+              <p className="home-sub intro-rise text-left" style={{ animationDelay: "110ms" }}>
                 <span className="grid justify-items-start text-left" data-stable="true">
                   <span
                     aria-hidden="true"
@@ -133,8 +139,8 @@ export default function HomePage() {
                 </span>
               </p>
               <div
-                className="rise-in mt-7 flex flex-wrap justify-start gap-3"
-                style={{ animationDelay: "180ms" }}
+                className="intro-rise mt-7 flex flex-wrap justify-start gap-3"
+                style={{ animationDelay: "170ms" }}
               >
                 <Link href="/markets">
                   <Button type="button" className="h-11 px-6">
@@ -185,63 +191,61 @@ export default function HomePage() {
         </div>
       </section>
 
-      <Reveal>
-        <section className="home-section">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="home-kicker flex items-center gap-2">
-              <span className="live-dot h-1.5 w-1.5 rounded-full bg-[var(--yes)]" />
-              <StableText k="home.live" />
-            </h2>
-            <DataFreshness
-              updatedAt={updatedAt}
-              refreshing={refreshing}
-              staleError={isStaleError}
-              onRefresh={() => void reload()}
-            />
-          </div>
-          <div className="mt-5">
-            {error && !live.length ? (
-              <div className="surface flex flex-wrap items-center gap-3 p-5 text-[15px] text-zinc-400">
-                <span>{t("markets.loadError", { error: localizeError(error) })}</span>
-                <Button type="button" tone="secondary" className="h-8 px-3 text-[13px]" onClick={() => void reload()}>
-                  <StableText k="common.tryAgain" align="center" />
-                </Button>
-              </div>
-            ) : liveQuery.loading && !liveQuery.markets.length ? (
-              <MarketTableSkeleton rows={4} />
-            ) : live.length ? (
-              <div className="fade-in stack-3">
+      <section className="home-section">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="home-kicker flex items-center gap-2">
+            <span className="live-dot h-1.5 w-1.5 rounded-full bg-[var(--yes)]" />
+            <StableText k="home.live" />
+          </h2>
+          <DataFreshness
+            updatedAt={updatedAt}
+            refreshing={refreshing}
+            staleError={isStaleError}
+            onRefresh={() => void reload()}
+          />
+        </div>
+        <div className="mt-5">
+          {error && !live.length ? (
+            <div className="surface flex flex-wrap items-center gap-3 p-5 text-[15px] text-zinc-400">
+              <span>{t("markets.loadError", { error: localizeError(error) })}</span>
+              <Button type="button" tone="secondary" className="h-8 px-3 text-[13px]" onClick={() => void reload()}>
+                <StableText k="common.tryAgain" align="center" />
+              </Button>
+            </div>
+          ) : liveQuery.loading && !liveQuery.markets.length ? (
+            <MarketTableSkeleton rows={4} />
+          ) : live.length ? (
+            <div className="stack-3">
+              {hydrated && !publicKey ? (
+                <p className="text-xs text-zinc-400">
+                  <StableText k="home.simLiveHint" block />
+                </p>
+              ) : null}
+              <MarketTable markets={live} useIndexedVault entrance="intro" />
+            </div>
+          ) : (
+            <div className="surface p-5">
+              <div className="flex flex-wrap items-center gap-3">
+                <p className="text-[15px] text-zinc-400">
+                  <StableText k="home.emptyLive" />
+                </p>
                 {hydrated && !publicKey ? (
-                  <p className="text-xs text-zinc-400">
-                    <StableText k="home.simLiveHint" block />
-                  </p>
-                ) : null}
-                <MarketTable markets={live} useIndexedVault />
-              </div>
-            ) : (
-              <div className="surface fade-in p-5">
-                <div className="flex flex-wrap items-center gap-3">
-                  <p className="text-[15px] text-zinc-400">
-                    <StableText k="home.emptyLive" />
-                  </p>
-                  {hydrated && !publicKey ? (
-                    <Link href="/markets#sim-preview">
-                      <Button type="button" tone="primary" className="h-8 px-3 text-[13px]">
-                        <StableText k="home.simCta" align="center" />
-                      </Button>
-                    </Link>
-                  ) : null}
-                  <Link href="/create">
-                    <Button type="button" tone="secondary" className="h-8 px-3 text-[13px]">
-                      <StableText k="markets.emptyCta" align="center" />
+                  <Link href="/markets#sim-preview">
+                    <Button type="button" tone="primary" className="h-8 px-3 text-[13px]">
+                      <StableText k="home.simCta" align="center" />
                     </Button>
                   </Link>
-                </div>
+                ) : null}
+                <Link href="/create">
+                  <Button type="button" tone="secondary" className="h-8 px-3 text-[13px]">
+                    <StableText k="markets.emptyCta" align="center" />
+                  </Button>
+                </Link>
               </div>
-            )}
-          </div>
-        </section>
-      </Reveal>
+            </div>
+          )}
+        </div>
+      </section>
 
       <Reveal>
         <section className="py-3">

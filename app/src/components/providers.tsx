@@ -25,6 +25,7 @@ import {
   STORAGE_KEY,
 } from "@/lib/constants";
 import { recordNavigation } from "@/lib/nav-history";
+import { consumeIntro } from "@/lib/intro";
 import { parsePubkey } from "@/lib/program";
 import type { AppSettings, ClusterName, ToastItem, ToastKind } from "@/lib/types";
 import { LocaleProvider, useT } from "@/i18n/provider";
@@ -158,6 +159,7 @@ function NavHistoryTracker() {
   const pathname = usePathname();
   useEffect(() => {
     if (!pathname) return;
+    if (pathname !== "/") consumeIntro();
     const search = typeof window !== "undefined" ? window.location.search : "";
     recordNavigation(pathname, search);
   }, [pathname]);

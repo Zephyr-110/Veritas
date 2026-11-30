@@ -1075,18 +1075,8 @@ html[lang="zh-CN"] .home-kicker:not(:has([lang])) {
   from { opacity: 0; transform: translateY(-10px); }
   to { opacity: 1; transform: translateY(0); }
 }
-.nav-in { animation: nav-in 0.32s cubic-bezier(0.16, 1, 0.3, 1) both; }
+html.js .nav-in { animation: nav-in 0.32s cubic-bezier(0.16, 1, 0.3, 1) both; }
 
-@keyframes line-rise {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
 .line-mask {
   display: inline-block;
   overflow: visible;
@@ -1094,9 +1084,30 @@ html[lang="zh-CN"] .home-kicker:not(:has([lang])) {
 }
 .line-inner {
   display: inline-block;
-  animation: line-rise 0.5s cubic-bezier(0.22, 0.8, 0.3, 1) both;
-  will-change: opacity, transform;
 }
+
+/* Homepage first-load intro. `html.intro` is added by the head script only when JS runs on "/"
+   with reduced-motion off (see src/lib/intro.ts); without it everything renders statically.
+   Only transform/opacity animate with `backwards` fill, leaving zero post-animation state. */
+@keyframes intro-mask-up {
+  from { transform: translateY(115%); }
+  to { transform: none; }
+}
+@keyframes intro-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes intro-rise {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+html.intro .masthead .line-mask { clip-path: inset(0 -100vmax); }
+html.intro .masthead .line-inner {
+  animation: intro-mask-up 550ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  will-change: transform;
+}
+html.intro .intro-fade { animation: intro-fade 200ms ease backwards; }
+html.intro .intro-rise { animation: intro-rise 400ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
 
 @keyframes panel-in {
   from { opacity: 0; transform: translateY(10px); }
@@ -1128,8 +1139,8 @@ html[lang="zh-CN"] .home-kicker:not(:has([lang])) {
 }
 .row-in { animation: row-in 0.35s cubic-bezier(0.16, 1, 0.3, 1) both; }
 
-.reveal { opacity: 0; transform: translateY(22px); }
-.reveal-in {
+html.js .reveal { opacity: 0; transform: translateY(22px); }
+html.js .reveal-in {
   opacity: 1;
   transform: translateY(0);
   transition: opacity 480ms cubic-bezier(0.16, 1, 0.3, 1), transform 480ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -1215,8 +1226,9 @@ input[type="range"]:active::-moz-range-thumb {
 
 @media (prefers-reduced-motion: reduce) {
   .flash-up, .flash-down, .tick, .toast-in, .live-dot, .fade-in,
-  .sk::after, .nav-in, .panel-in, .rise-in, .enter-up, .enter-side,
-  .row-in, .alert-pulse, .pulse-ring, .draw-line, .band-grid > div, .pop-num {
+  .sk::after, html.js .nav-in, .panel-in, .rise-in, .enter-up, .enter-side,
+  .row-in, .alert-pulse, .pulse-ring, .draw-line, .band-grid > div, .pop-num,
+  html.intro .masthead .line-inner, html.intro .intro-fade, html.intro .intro-rise {
     animation: none;
   }
   .home-fin-track {
@@ -1234,7 +1246,7 @@ input[type="range"]:active::-moz-range-thumb {
   .home-fin-marquee::-webkit-scrollbar {
     display: none;
   }
-  .reveal { opacity: 1; transform: none; transition: none; }
+  html.js .reveal { opacity: 1; transform: none; transition: none; }
   .line-inner { animation: none; opacity: 1; transform: none; }
 }
 

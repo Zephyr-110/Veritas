@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { Footer, Header } from "@/components/ui";
 import { Providers } from "@/components/providers";
 import { Ambience } from "@/components/ambience";
+import { INTRO_HEAD_SCRIPT } from "@/lib/intro";
 import en from "@/locales/en.json";
 import "./globals.css";
 import "./fonts.css";
@@ -29,7 +30,8 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           dangerouslySetInnerHTML={{
             __html:
               "try{var t=localStorage.getItem('veritas-theme');if(t==='light'||t==='dark'){document.documentElement.dataset.theme=t;document.documentElement.style.colorScheme=t}}catch(e){}" +
-              "try{var q=new URLSearchParams(location.search).get('lang');var s=localStorage.getItem('veritas.locale');var l=(q==='en'||q==='zh')?q:(s==='en'||s==='zh')?s:(/^zh\\b/i.test(navigator.language||'')?'zh':'en');document.documentElement.lang=l==='zh'?'zh-CN':'en';document.documentElement.dataset.locale=l}catch(e){}",
+              "try{var q=new URLSearchParams(location.search).get('lang');var s=localStorage.getItem('veritas.locale');var l=(q==='en'||q==='zh')?q:(s==='en'||s==='zh')?s:(/^zh\\b/i.test(navigator.language||'')?'zh':'en');document.documentElement.lang=l==='zh'?'zh-CN':'en';document.documentElement.dataset.locale=l}catch(e){}" +
+              INTRO_HEAD_SCRIPT,
           }}
         />
       </head>

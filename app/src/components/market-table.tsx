@@ -1,9 +1,11 @@
 "use client";
 
 import Link from "next/link";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { displayYesPrice, formatExpiredAgo, formatWhen, marketKind, money, questionTitle } from "@/lib/display";
 import { formatCents, formatYesNo } from "@/lib/format";
 import { isQuoteStale } from "@/lib/chainlink";
+import { playIntroCascade } from "@/lib/intro";
 import type { MarketView } from "@/lib/markets";
 import { useMarketPhaseTime, useVisibleVaults } from "@/hooks/use-markets";
 import { useFeeds } from "@/hooks/use-feeds";
@@ -16,13 +18,16 @@ import { PriceAge } from "./price-age";
 import { Button, Chip, onSpot, StableText, StatusChip } from "./ui";
 
 const EMPTY_MARKETS: MarketView[] = [];
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 export function MarketTable({
   markets,
   useIndexedVault = false,
+  entrance = "default",
 }: {
   markets: MarketView[];
   useIndexedVault?: boolean;
+  entrance?: "default" | "intro";
 }) {
   const now = useMarketPhaseTime(markets);
   const clockSec = useNow(1000);
@@ -31,8 +36,15 @@ export function MarketTable({
   const vaultFor = useVisibleVaults(useIndexedVault ? EMPTY_MARKETS : markets);
   const { quotes } = useFeeds();
   const t = useT();
+  const tableRef = useRef<HTMLDivElement>(null);
+
+  useIsomorphicLayoutEffect(() => {
+    if (entrance !== "intro" || !markets.length || !tableRef.current) return;
+    playIntroCascade("markets", tableRef.current.querySelectorAll("article"));
+  }, [entrance, markets.length]);
+
   return (
-    <div onMouseMove={onSpot} className="surface overflow-hidden">
+    <div ref={tableRef} onMouseMove={onSpot} className="surface overflow-hidden">
       <div className="market-head text-[11px] uppercase tracking-wider text-zinc-500">
         <div className="c-name text-left">
           <StableText k="markets.colMarket" />
@@ -96,8 +108,14 @@ export function MarketTable({
         return (
           <article
             key={market.address.toBase58()}
-            className="row-in relative border-t border-[var(--hair)] px-5 transition-colors duration-150 hover:bg-white/[0.03]"
-            style={{ animationDelay: `${Math.min(index, 7) * 50}ms` }}
+            className={
+              entrance === "intro"
+                ? "relative border-t border-[var(--hair)] px-5 transition-colors duration-150 hover:bg-white/[0.03]"
+                : "row-in relative border-t border-[var(--hair)] px-5 transition-colors duration-150 hover:bg-white/[0.03]"
+            }
+            style={
+              entrance === "intro" ? undefined : { animationDelay: `${Math.min(index, 7) * 50}ms` }
+            }
           >
             <Link href={href} className="absolute inset-0 z-10" aria-label={title} />
             <div className="market-row">
