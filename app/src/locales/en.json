@@ -163,7 +163,7 @@
     "filter24h": "24 hours",
     "filterOther": "Other",
     "legacyTag": "Legacy",
-    "feeRate": "Fee {pct}%",
+    "feeRate": "Fee {pct}% / leg",
     "clearFilter": "Show all durations",
     "colMarket": "Market",
     "colYes": "YES price",

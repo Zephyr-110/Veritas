@@ -212,14 +212,16 @@ The client IDL under `app/src/idl/` is generated via `npm run gen-idl` (from `ap
 - **Collateral scope.** Markets accept standard SPL Token mints only; Token-2022 mints are rejected at creation so transfer-tax and hook extensions stay out of the vault accounting. The seed floor (strictly more than 1,000,000 smallest units) assumes a 6-decimal stablecoin; the contract does not enforce mint decimals or a minimum market duration.
 - **Bet transaction compute units.** On Devnet, `user_bet_on` measures roughly 540,000–560,000 CU per transaction (around 600,000 CU on a new wallet's first bet when associated token accounts are created in the same transaction). Compute optimization is scoped for the mainnet release.
 - **Verbose program logs.** The deployed Devnet binary contains several debug-style `msg!` log lines (such as separator banners in `user_bet_on`). Stripping verbose logs is scoped for the mainnet cleanup.
+- **Upgrade authority.** The program's upgrade authority is a single key held by the author, disclosed here in advance. It is retained for two reasons: iteration during development, and because the settlement layer is built directly on Chainlink's account layouts and report formats — if those change upstream, a program that cannot be upgraded stops settling altogether. Before any mainnet launch, the upgrade authority moves to a multisig. Under the program as deployed, the key cannot decide a market's outcome and cannot withdraw collateral from the vault; its only power is to publish a new version of the rules, in the open.
 
 ---
 
 ## Acknowledgments & Attribution
 
-- **pm-AMM Invariant**: Liquidity pricing, dynamic time-decay scaling ($L_{\text{eff}} = L_0\sqrt{T - t}$), and LVR intuition build on Paradigm's pm-AMM research paper by **Ciamac Moallemi & Dan Robinson (2024)** — [pm-AMMs](https://www.paradigm.xyz/2024/11/pm-amms).
-- **Chainlink Solana Infrastructure**: Price feeds and oracle reports rely on **Chainlink** official open-source Solana OCR2 & Store programs and Devnet Data Feeds. On settlement, the smart contract **directly verifies signed OCR2 reports** on-chain (`secp256k1` oracle multi-signatures, config digest, and report bytes) without any trusted intermediary.
-- **Original Veritas Implementation**: Veritas's core state machine (`Open` → `Resolved` / `StaleBurn` / `WindowBurn` + 30-day claim and cleanup lifecycle), the duration-adaptive **50–300 bps dynamic fee curve** (anchored on the 15-minute market, climbing smoothly toward expiry with 100% accruing to active LPs and zero protocol take), the permissionless adjacent-report-number settlement engine (straddling round continuity checks, rollover across epochs via `r_max`, and failed-transaction payload extraction), and the `MarketSnapshot` monotonic-counter witness backstop (`take_snapshot`) are original to this project.
+- **pm-AMM research**: The pricing model follows Paradigm's pm-AMM research paper by Ciamac Moallemi & Dan Robinson (2024).
+- **pm-AMM implementation**: The on-chain math modules (pm_math.rs, lut.rs) are adapted from the open-source pm-amm implementation by MattDgn (MIT) — the codebase published in Predict's pm-amm repository. Veritas's fee-surface constants and boundary protections were added inside these modules.
+- **Chainlink**: Settlement data comes from the Chainlink network's OCR2 reports. The in-contract verification and parsing of those reports follows the specification of Chainlink's open-source chainlink-solana implementation. The settlement engine built on top of it — adjacent-report adjudication, the snapshot witness, and recovery of reports from failed transactions — is Veritas's own design.
+- **Everything else**: The market lifecycle, the duration-adaptive 50–300 bps fee curve (100% to LPs, zero protocol take), the keeper system, and the venue's operation are the author's own work.
 
 ---
 

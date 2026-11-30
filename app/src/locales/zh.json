@@ -163,7 +163,7 @@
     "filter24h": "24 小时",
     "filterOther": "其他",
     "legacyTag": "旧版",
-    "feeRate": "费率 {pct}%",
+    "feeRate": "费率 {pct}%（单腿）",
     "clearFilter": "查看全部时长",
     "colMarket": "市场",
     "colYes": "YES 价格",
