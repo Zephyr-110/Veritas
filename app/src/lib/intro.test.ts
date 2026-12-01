@@ -82,7 +82,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("intro choreography contract (Round 3 slow FLIP + slowed lite)", () => {
+describe("intro choreography contract (Round 4 unified flight + reveal, lite unchanged)", () => {
   it("head script parses cleanly and adds js + intro + intro-full on / only when reduced motion is off", () => {
     expect(INTRO_HEAD_SCRIPT).toContain("d.classList.add('js')");
     expect(INTRO_HEAD_SCRIPT).toContain("d.classList.add('intro','intro-full')");
@@ -114,7 +114,7 @@ describe("intro choreography contract (Round 3 slow FLIP + slowed lite)", () => 
     expect(document.documentElement.getAttribute(INTRO_T0_ATTR)).toBeNull();
   });
 
-  it("head script schedules 2000ms hard safety cleanup when hydration is delayed", () => {
+  it("head script schedules 2400ms hard safety cleanup when hydration is delayed", () => {
     vi.useFakeTimers();
     const stage = document.createElement("div");
     stage.className = "intro-stage";
@@ -123,7 +123,7 @@ describe("intro choreography contract (Round 3 slow FLIP + slowed lite)", () => 
     new Function(INTRO_HEAD_SCRIPT)();
     expect(document.documentElement.classList.contains(INTRO_FULL_CLASS)).toBe(true);
 
-    vi.advanceTimersByTime(1999);
+    vi.advanceTimersByTime(2399);
     expect(document.documentElement.classList.contains(INTRO_FULL_CLASS)).toBe(true);
 
     vi.advanceTimersByTime(1);
@@ -133,7 +133,7 @@ describe("intro choreography contract (Round 3 slow FLIP + slowed lite)", () => 
     expect(stage.style.display).toBe("none");
   });
 
-  it("head script schedules pre-hydration slow FLIP flight (1000–1850ms) and handoff (1850–1950ms) on SSR DOM", () => {
+  it("head script schedules pre-hydration 1100ms FLIP flight (1000–2100ms) and handoff (2100–2200ms) on SSR DOM", () => {
     vi.spyOn(performance, "now").mockReturnValue(20);
     const stage = document.createElement("div");
     stage.className = "intro-stage";
@@ -191,30 +191,31 @@ describe("intro choreography contract (Round 3 slow FLIP + slowed lite)", () => 
 
     expect(stage.getAttribute("data-intro-flight")).toBe("1");
     expect(animateCalls).toHaveLength(2);
-    // 1440x900: dx = -560.31px, dy = -422.00px, scale = 0.1667; 1000ms delay, 850ms flight
+    // 1440x900: dx = -560.31px, dy = -422.00px, scale = 0.1667; 1000ms delay, 1100ms flight
     expect(animateCalls[0].keyframes).toEqual([
       { transform: "translate3d(0,0,0) scale(1)" },
       { transform: "translate3d(-560.31px,-422.00px,0) scale(0.1667)" },
     ]);
     expect(animateCalls[0].options).toMatchObject({
       delay: 1000,
-      duration: 850,
+      duration: 1100,
       easing: "cubic-bezier(0.22,1,0.36,1)",
       fill: "forwards",
     });
-    // Opacity remains 1 throughout 1000–1850ms, then fades 1->0 across 1850–1950ms
+    // Opacity remains 1 throughout 1000–2100ms, then fades 1->0 across 2100–2200ms
     expect(animateCalls[1].keyframes).toEqual([{ opacity: 1 }, { opacity: 0 }]);
     expect(animateCalls[1].options).toMatchObject({
-      delay: 1850,
+      delay: 2100,
       duration: 100,
       easing: "cubic-bezier(0,0,1,1)",
       fill: "forwards",
     });
     expect(window.__veritasIntroFlight).toBeDefined();
-    expect(window.__veritasIntroFlight?.doneAt).toBe(1950);
+    expect(window.__veritasIntroFlight?.doneAt).toBe(2200);
   });
 
-  it("caps cascade timing so total full <= 2000ms, lite <= 1000ms, and single cascade <= 800ms", () => {
+  it("caps cascade timing so total full <= 2300ms (cap 2400ms), lite <= 1000ms, and single cascade <= 800ms", () => {
+    expect(FULL_SAFETY_MS).toBe(2400);
     expect(ROW_RISE_PX).toBeGreaterThanOrEqual(8);
     expect(ROW_RISE_PX).toBeLessThanOrEqual(12);
     expect(ROW_STAGGER_MS).toBeGreaterThanOrEqual(40);
@@ -225,10 +226,10 @@ describe("intro choreography contract (Round 3 slow FLIP + slowed lite)", () => 
 
     expect(
       FULL_CASCADE_SPEC.prices.floorMs + FULL_CASCADE_SPEC.prices.capMs + FULL_CASCADE_SPEC.durationMs
-    ).toBeLessThanOrEqual(FULL_SAFETY_MS);
+    ).toBeLessThanOrEqual(2300);
     expect(
       FULL_CASCADE_SPEC.markets.floorMs + FULL_CASCADE_SPEC.markets.capMs + FULL_CASCADE_SPEC.durationMs
-    ).toBeLessThanOrEqual(FULL_SAFETY_MS);
+    ).toBeLessThanOrEqual(2300);
 
     expect(
       LITE_CASCADE_SPEC.prices.floorMs + LITE_CASCADE_SPEC.prices.capMs + LITE_CASCADE_SPEC.durationMs
@@ -238,10 +239,10 @@ describe("intro choreography contract (Round 3 slow FLIP + slowed lite)", () => 
     ).toBeLessThanOrEqual(LITE_SAFETY_MS);
   });
 
-  it("applies full-tier tail floor delays (1610/1630ms), starts immediately after floor, and skips late arrivals", () => {
+  it("applies full-tier tail floor delays (1870/1890ms), starts immediately after floor, and skips late arrivals", () => {
     document.documentElement.classList.add(JS_CLASS, INTRO_CLASS, INTRO_FULL_CLASS);
     document.documentElement.setAttribute(INTRO_T0_ATTR, "100");
-    // Early arrival during 0–850ms quiet assembly (elapsed = 400ms < 1610ms -> baseDelay = 1210ms)
+    // Early arrival during 0–850ms quiet assembly (elapsed = 400ms < 1870ms -> baseDelay = 1470ms)
     vi.spyOn(performance, "now").mockReturnValue(500);
 
     const priceRows = makeRows(6);
@@ -252,20 +253,20 @@ describe("intro choreography contract (Round 3 slow FLIP + slowed lite)", () => 
     ]);
     expect((priceRows[0].animate as ReturnType<typeof vi.fn>).mock.calls[0][1]).toMatchObject({
       duration: FULL_CASCADE_SPEC.durationMs,
-      delay: 1210,
+      delay: 1470,
       fill: "backwards",
     });
     expect((priceRows[5].animate as ReturnType<typeof vi.fn>).mock.calls[0][1]).toMatchObject({
       duration: FULL_CASCADE_SPEC.durationMs,
-      delay: 1210 + FULL_CASCADE_SPEC.prices.capMs,
+      delay: 1470 + FULL_CASCADE_SPEC.prices.capMs,
       fill: "backwards",
     });
 
     // Second call for same slot must not replay
     expect(playIntroCascade("prices", makeRows(6))).toBe(0);
 
-    // Markets arriving after 1630ms floor (elapsed = 1750ms <= 2500ms) start with 0ms baseDelay
-    vi.spyOn(performance, "now").mockReturnValue(1850);
+    // Markets arriving after 1890ms floor (elapsed = 2000ms <= 2500ms) start with 0ms baseDelay
+    vi.spyOn(performance, "now").mockReturnValue(2100);
     const marketRows = makeRows(7);
     expect(playIntroCascade("markets", marketRows)).toBe(7);
     expect((marketRows[0].animate as ReturnType<typeof vi.fn>).mock.calls[0][1]).toMatchObject({
@@ -406,7 +407,7 @@ describe("intro choreography contract (Round 3 slow FLIP + slowed lite)", () => 
     expect(introWindowOpen(0)).toBe(false);
   });
 
-  it("enforces hard safety timeouts (2000ms full / 1000ms lite) if animations stall", () => {
+  it("enforces hard safety timeouts (2400ms full / 1000ms lite) if animations stall", () => {
     vi.useFakeTimers();
 
     document.documentElement.classList.add(JS_CLASS, INTRO_CLASS, INTRO_FULL_CLASS);
@@ -435,28 +436,27 @@ describe("intro choreography contract (Round 3 slow FLIP + slowed lite)", () => 
     expect(document.documentElement.classList.contains(INTRO_LITE_CLASS)).toBe(false);
   });
 
-  it("locks globals.css to Round 3 FLIP timing, removes intro-word-sink, and keeps Round 2 lite timings", () => {
+  it("locks globals.css to Round 4 unified flight + reveal timings and keeps lite tier untouched", () => {
     const css = fs.readFileSync(path.resolve(process.cwd(), "src/app/globals.css"), "utf8");
 
-    // Round 2 micro-sink keyframes must be removed
     expect(css).not.toContain("intro-word-sink");
     expect(css).not.toContain("nav-in");
 
-    // 0–250ms wordmark fade-in (opacity 0->1, ease-out)
+    // 0–250ms wordmark fade-in
     expect(css).toContain("intro-word-in 250ms ease-out 0ms backwards");
-    // 1500–1950ms curtain dissolve (450ms)
-    expect(css).toContain("intro-curtain-out 450ms cubic-bezier(0.4, 0, 0.2, 1) 1500ms forwards");
-    // Header brand-word linear handoff (1790–1890ms)
-    expect(css).toContain("intro-opacity-in 100ms cubic-bezier(0, 0, 1, 1) 1790ms backwards");
-    // Fallback wordmark dissolve if JS flight didn't run (1850–1950ms)
-    expect(css).toContain("intro-word-fallback-out 100ms cubic-bezier(0, 0, 1, 1) 1850ms forwards");
-    // Hero title lines (450ms, +60ms stagger: 1480ms & 1540ms <= 2000ms)
-    expect(css).toContain("intro-line-full 450ms cubic-bezier(0.22, 0.8, 0.3, 1) 1480ms backwards");
-    expect(css).toContain("intro-line-full 450ms cubic-bezier(0.22, 0.8, 0.3, 1) 1540ms backwards");
-    // Price panel & live body fade (400ms, 1590–1990ms <= 2000ms)
-    expect(css).toContain("intro-rise-10 400ms cubic-bezier(0.16, 1, 0.3, 1) 1590ms backwards");
-    expect(css).toContain("intro-rise-8 400ms cubic-bezier(0.16, 1, 0.3, 1) 1590ms backwards");
-    // Lite tier preserved unchanged from Round 2
+    // 1250–1850ms curtain dissolve (600ms) during the 1000–2100ms flight
+    expect(css).toContain("intro-curtain-out 600ms cubic-bezier(0.4, 0, 0.2, 1) 1250ms forwards");
+    // Header brand-word linear handoff (2040–2140ms)
+    expect(css).toContain("intro-opacity-in 100ms cubic-bezier(0, 0, 1, 1) 2040ms backwards");
+    // Fallback wordmark dissolve if JS flight didn't run (2100–2200ms)
+    expect(css).toContain("intro-word-fallback-out 100ms cubic-bezier(0, 0, 1, 1) 2100ms forwards");
+    // 1500–1950ms+ hero title lines (450ms, +60ms stagger)
+    expect(css).toContain("intro-line-full 450ms cubic-bezier(0.22, 0.8, 0.3, 1) 1500ms backwards");
+    expect(css).toContain("intro-line-full 450ms cubic-bezier(0.22, 0.8, 0.3, 1) 1560ms backwards");
+    // 1850–2250ms price panel & live body fade (400ms)
+    expect(css).toContain("intro-rise-10 400ms cubic-bezier(0.16, 1, 0.3, 1) 1850ms backwards");
+    expect(css).toContain("intro-rise-8 400ms cubic-bezier(0.16, 1, 0.3, 1) 1850ms backwards");
+    // Lite tier completely untouched
     expect(css).toContain("intro-rise-5 285ms cubic-bezier(0.22, 0.8, 0.3, 1) 0ms backwards");
     expect(css).toContain("intro-line-lite 545ms cubic-bezier(0.22, 0.8, 0.3, 1) 50ms backwards");
     expect(css).toContain("intro-line-lite 545ms cubic-bezier(0.22, 0.8, 0.3, 1) 125ms backwards");

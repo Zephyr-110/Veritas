@@ -6,14 +6,14 @@ import { INTRO_FULL_CLASS, INTRO_T0_ATTR, armReturnIntro } from "@/lib/intro";
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 export const WORDMARK_FLIGHT_START_MS = 1000;
-export const WORDMARK_FLIGHT_DUR_MS = 850;
-export const WORDMARK_FLIGHT_END_MS = 1850;
-export const WORDMARK_HANDOFF_START_MS = 1850;
+export const WORDMARK_FLIGHT_DUR_MS = 1100;
+export const WORDMARK_FLIGHT_END_MS = 2100;
+export const WORDMARK_HANDOFF_START_MS = 2100;
 export const WORDMARK_HANDOFF_DUR_MS = 100;
-export const WORDMARK_HANDOFF_END_MS = 1950;
-export const WORDMARK_MOBILE_DUR_MS = 550;
-export const WORDMARK_MOBILE_END_MS = 1550;
-export const CURTAIN_END_MS = 1950;
+export const WORDMARK_HANDOFF_END_MS = 2200;
+export const WORDMARK_MOBILE_DUR_MS = 600;
+export const WORDMARK_MOBILE_END_MS = 1600;
+export const CURTAIN_END_MS = 1850;
 
 const FLIGHT_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
 const LINEAR_EASING = "cubic-bezier(0, 0, 1, 1)";
@@ -37,9 +37,9 @@ function measureElapsedMs(curtainEl: Element | null): number {
 
 /**
  * Full-tier first-load curtain + Newsreader 600 "Veritas" wordmark FLIP flight.
- * Restores the ad9c194 compositor FLIP mechanism tuned to Round 3 slow cadence:
- * 0–250ms fade-in, 850–1000ms quiet beat, 1000–1850ms slow flight into fixed header
- * `.header-brand .brand-word` (opacity 1 throughout), 1850–1950ms seamless handoff.
+ * Round 4 unified beat: 0–250ms fade-in, 850–1000ms quiet beat, 1000–2100ms slow
+ * 1100ms flight into fixed header `.header-brand .brand-word` (opacity 1 throughout)
+ * while the curtain dissolves 1250–1850ms, then 2100–2200ms seamless handoff.
  * Also arms the lite tier on SPA returns to "/" before sibling data rows run.
  */
 export function HomeIntroStage() {

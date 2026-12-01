@@ -56,8 +56,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("HomeIntroStage (Round 3 slow FLIP)", () => {
-  it("computes exact slow FLIP flight (1000–1850ms, opacity 1) into .header-brand .brand-word and unmounts after 1850–1950ms handoff", async () => {
+describe("HomeIntroStage (Round 4 unified 1100ms FLIP + reveal)", () => {
+  it("computes exact 1100ms FLIP flight (1000–2100ms, opacity 1) into .header-brand .brand-word and unmounts after 2100–2200ms handoff", async () => {
     document.documentElement.classList.add(JS_CLASS, INTRO_CLASS, INTRO_FULL_CLASS);
     document.documentElement.setAttribute(INTRO_T0_ATTR, "0");
     vi.spyOn(performance, "now").mockReturnValue(20);
@@ -108,22 +108,22 @@ describe("HomeIntroStage (Round 3 slow FLIP)", () => {
       expect(container.querySelector(".intro-stage")).toHaveClass("intro-stage--hydrated");
       expect(animateCalls).toHaveLength(2);
 
-      // Flight: 1000 - 20 = 980ms delay, 850ms duration, cubic-bezier(0.22, 1, 0.36, 1)
+      // Flight: 1000 - 20 = 980ms delay, 1100ms duration, cubic-bezier(0.22, 1, 0.36, 1)
       expect(animateCalls[0].keyframes).toEqual([
         { transform: "translate3d(0, 0, 0) scale(1)" },
         { transform: "translate3d(-688.31px, -512.00px, 0) scale(0.1667)" },
       ]);
       expect(animateCalls[0].options).toMatchObject({
         delay: 980,
-        duration: 850,
+        duration: 1100,
         easing: "cubic-bezier(0.22, 1, 0.36, 1)",
         fill: "forwards",
       });
 
-      // Handoff opacity fade starts only at landing (1850 - 20 = 1830ms), 100ms linear
+      // Handoff opacity fade starts only at landing (2100 - 20 = 2080ms), 100ms linear
       expect(animateCalls[1].keyframes).toEqual([{ opacity: 1 }, { opacity: 0 }]);
       expect(animateCalls[1].options).toMatchObject({
-        delay: 1830,
+        delay: 2080,
         duration: 100,
         easing: "cubic-bezier(0, 0, 1, 1)",
         fill: "forwards",
@@ -140,7 +140,7 @@ describe("HomeIntroStage (Round 3 slow FLIP)", () => {
     }
   });
 
-  it("falls back cleanly on <640px when .brand-word is hidden (width 0) and unmounts at 1950ms", () => {
+  it("falls back cleanly on <640px when .brand-word is hidden (width 0) and unmounts at 1850ms", () => {
     vi.useFakeTimers();
     document.documentElement.classList.add(JS_CLASS, INTRO_CLASS, INTRO_FULL_CLASS);
     document.documentElement.setAttribute(INTRO_T0_ATTR, "0");
@@ -180,7 +180,7 @@ describe("HomeIntroStage (Round 3 slow FLIP)", () => {
       ]);
       expect(animateCalls[0].options).toMatchObject({
         delay: 1000,
-        duration: 550,
+        duration: 600,
         easing: "cubic-bezier(0.22, 1, 0.36, 1)",
         fill: "forwards",
       });
@@ -214,7 +214,7 @@ describe("HomeIntroStage (Round 3 slow FLIP)", () => {
       ],
       timers: [],
       done: false,
-      doneAt: 1950,
+      doneAt: 2200,
     };
 
     const { container } = render(<HomeIntroStage />);
