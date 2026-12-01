@@ -1049,8 +1049,9 @@ html[lang="zh-CN"] .home-kicker:not(:has([lang])) {
   display: inline-block;
 }
 
-/* Lift main's stacking context during full intro so .intro-curtain (55) and
+/* Lift main's stacking context during wait/full intro so .intro-curtain (55) and
    .intro-wordmark-wrap (56) sit above header (40) and below .noise (60). */
+html.intro-wait main,
 html.intro-full main {
   z-index: auto;
 }
@@ -1059,8 +1060,13 @@ html.intro-full main {
   display: none;
   pointer-events: none;
 }
+html.intro-wait .intro-stage,
 html.intro-full .intro-stage {
   display: block;
+}
+/* Hold wordmark hidden while waiting for Newsreader 600 + layout (zero Georgia flash, zero FOUC). */
+html.intro-wait .intro-wordmark-glyph {
+  opacity: 0;
 }
 .intro-curtain {
   position: fixed;
@@ -1360,6 +1366,7 @@ input[type="range"]:active::-moz-range-thumb {
   .row-in, .alert-pulse, .pulse-ring, .draw-line, .band-grid > div, .pop-num {
     animation: none;
   }
+  html.intro-wait .intro-wordmark-glyph,
   html.intro-full .intro-curtain,
   html.intro-full .intro-wordmark,
   html.intro-full .intro-wordmark-glyph,

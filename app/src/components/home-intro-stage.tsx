@@ -1,7 +1,15 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { INTRO_FULL_CLASS, INTRO_T0_ATTR, armReturnIntro } from "@/lib/intro";
+import {
+  INTRO_ABORT_EVENT,
+  INTRO_FULL_CLASS,
+  INTRO_READY_EVENT,
+  INTRO_T0_ATTR,
+  INTRO_WAIT_CLASS,
+  armReturnIntro,
+  computeFlightSchedule,
+} from "@/lib/intro";
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
@@ -37,9 +45,10 @@ function measureElapsedMs(curtainEl: Element | null): number {
 
 /**
  * Full-tier first-load curtain + Newsreader 600 "Veritas" wordmark FLIP flight.
- * Round 4 unified beat: 0–250ms fade-in, 850–1000ms quiet beat, 1000–2100ms slow
- * 1100ms flight into fixed header `.header-brand .brand-word` (opacity 1 throughout)
- * while the curtain dissolves 1250–1850ms, then 2100–2200ms seamless handoff.
+ * Supports two-phase stage-ready startup (`html.intro-wait` -> `html.intro-full`):
+ * if React hydrates while the head bootstrap is still waiting for Newsreader 600,
+ * this stage stays mounted and adopts the compositor flight handle on `veritas:intro-ready`
+ * (or unmounts cleanly on `veritas:intro-abort`).
  * Also arms the lite tier on SPA returns to "/" before sibling data rows run.
  */
 export function HomeIntroStage() {
@@ -50,7 +59,9 @@ export function HomeIntroStage() {
 
   useIsomorphicLayoutEffect(() => {
     const root = document.documentElement;
-    if (!root.classList.contains(INTRO_FULL_CLASS)) {
+    const isWait = root.classList.contains(INTRO_WAIT_CLASS);
+    const isFull = root.classList.contains(INTRO_FULL_CLASS);
+    if (!isWait && !isFull) {
       armReturnIntro();
       setDone(true);
       return;
@@ -75,6 +86,8 @@ export function HomeIntroStage() {
     let cancelled = false;
     const timers: number[] = [];
     const anims: Animation[] = [];
+    let detachWaitListeners: (() => void) | null = null;
+    let adoptedFlight = false;
 
     const scheduleTimer = (fn: () => void, ms: number) => {
       const id = window.setTimeout(fn, Math.max(0, Math.ceil(ms)));
@@ -86,37 +99,25 @@ export function HomeIntroStage() {
       if (!cancelled) setDone(true);
     };
 
-    // If the pre-hydration head script already scheduled the compositor FLIP flight,
-    // adopt its handle so we unmount cleanly when it finishes without restarting it.
-    const existingFlight = window.__veritasIntroFlight;
-    if (existingFlight) {
+    const adoptExistingFlight = (): boolean => {
+      const existingFlight = window.__veritasIntroFlight;
+      if (!existingFlight) return false;
+      adoptedFlight = true;
       stageEl.classList.add("intro-stage--hydrated");
       if (existingFlight.done || stageEl.style.display === "none") {
-        setDone(true);
-        return;
+        finishStage();
+        return true;
       }
       const elapsed = measureElapsedMs(curtainEl);
       if (existingFlight.anims.length >= 2) {
         void Promise.allSettled(existingFlight.anims.map((a) => a.finished)).then(finishStage);
       }
       scheduleTimer(finishStage, Math.max(0, existingFlight.doneAt - elapsed + 40));
-      return () => {
-        cancelled = true;
-        timers.forEach((id) => window.clearTimeout(id));
-        existingFlight.timers.forEach((id) => window.clearTimeout(id));
-        existingFlight.anims.forEach((a) => {
-          try {
-            a.cancel();
-          } catch {
-            /* ignore */
-          }
-        });
-        delete window.__veritasIntroFlight;
-      };
-    }
+      return true;
+    };
 
-    const startFlight = () => {
-      if (cancelled) return;
+    const startFallbackFlight = () => {
+      if (cancelled || adoptExistingFlight()) return;
       // Batch all layout reads before issuing WAAPI writes to prevent layout thrashing.
       const startRect = wordmarkEl.getBoundingClientRect();
       const targetEl = document.querySelector(".header-brand .brand-word");
@@ -147,15 +148,7 @@ export function HomeIntroStage() {
           targetRect.top + targetRect.height / 2 - (startRect.top + startRect.height / 2);
         const endTransform = `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
 
-        const flightDelay = Math.max(0, WORDMARK_FLIGHT_START_MS - elapsed);
-        const flightDuration =
-          elapsed <= WORDMARK_FLIGHT_START_MS
-            ? WORDMARK_FLIGHT_DUR_MS
-            : Math.max(180, WORDMARK_FLIGHT_END_MS - elapsed);
-        const fadeDelay = Math.max(
-          flightDelay + flightDuration,
-          WORDMARK_HANDOFF_START_MS - elapsed
-        );
+        const sched = computeFlightSchedule(elapsed);
 
         const flightAnim = wordmarkEl.animate(
           [
@@ -163,8 +156,8 @@ export function HomeIntroStage() {
             { transform: endTransform },
           ],
           {
-            delay: flightDelay,
-            duration: flightDuration,
+            delay: sched.flightDelay,
+            duration: sched.flightDuration,
             easing: FLIGHT_EASING,
             fill: "forwards",
           }
@@ -172,8 +165,8 @@ export function HomeIntroStage() {
         const fadeAnim = wordmarkEl.animate(
           [{ opacity: 1 }, { opacity: 0 }],
           {
-            delay: fadeDelay,
-            duration: WORDMARK_HANDOFF_DUR_MS,
+            delay: sched.handoffDelay,
+            duration: sched.handoffDuration,
             easing: LINEAR_EASING,
             fill: "forwards",
           }
@@ -183,7 +176,10 @@ export function HomeIntroStage() {
         void fadeAnim.finished.then(finishStage, () => undefined);
         scheduleTimer(
           finishStage,
-          Math.max(fadeDelay + WORDMARK_HANDOFF_DUR_MS + 40, CURTAIN_END_MS - elapsed + 40)
+          Math.max(
+            sched.handoffDelay + sched.handoffDuration + 40,
+            CURTAIN_END_MS - elapsed + 40
+          )
         );
       } else {
         if (elapsed >= CURTAIN_END_MS) {
@@ -214,29 +210,67 @@ export function HomeIntroStage() {
       }
     };
 
-    const initialElapsed = measureElapsedMs(curtainEl);
-    const fontLoaded =
-      typeof document.fonts === "undefined" ||
-      typeof document.fonts.check !== "function" ||
-      document.fonts.check('600 18px "Newsreader"');
-
-    if (fontLoaded || initialElapsed >= 900) {
-      startFlight();
-    } else {
-      stageEl.classList.add("intro-stage--hydrated");
-      let started = false;
-      const runOnce = () => {
-        if (started || cancelled) return;
-        started = true;
-        startFlight();
+    if (isWait) {
+      // Cold load still waiting for DOM/Newsreader 600: keep stage mounted and adopt once ready.
+      const onReady = () => {
+        if (detachWaitListeners) {
+          detachWaitListeners();
+          detachWaitListeners = null;
+        }
+        if (!adoptExistingFlight()) {
+          startFallbackFlight();
+        }
       };
-      scheduleTimer(runOnce, Math.max(0, 920 - initialElapsed));
-      void document.fonts.load('600 18px "Newsreader"').then(runOnce, runOnce);
+      const onAbort = () => {
+        if (detachWaitListeners) {
+          detachWaitListeners();
+          detachWaitListeners = null;
+        }
+        finishStage();
+      };
+      window.addEventListener(INTRO_READY_EVENT, onReady, { once: true });
+      window.addEventListener(INTRO_ABORT_EVENT, onAbort, { once: true });
+      detachWaitListeners = () => {
+        window.removeEventListener(INTRO_READY_EVENT, onReady);
+        window.removeEventListener(INTRO_ABORT_EVENT, onAbort);
+      };
+    } else if (!adoptExistingFlight()) {
+      const f = typeof document.fonts !== "undefined" ? document.fonts : undefined;
+      if (!f || typeof f.load !== "function") {
+        startFallbackFlight();
+      } else {
+        void f.load('600 18px "Newsreader"', "Veritas").then(
+          (faces) => {
+            if (cancelled) return;
+            if (faces && faces.length > 0) startFallbackFlight();
+            else finishStage();
+          },
+          () => {
+            if (!cancelled) finishStage();
+          }
+        );
+      }
     }
 
     return () => {
       cancelled = true;
       timers.forEach((id) => window.clearTimeout(id));
+      if (detachWaitListeners) {
+        detachWaitListeners();
+        detachWaitListeners = null;
+      }
+      if (adoptedFlight && window.__veritasIntroFlight) {
+        const flight = window.__veritasIntroFlight;
+        flight.timers.forEach((id) => window.clearTimeout(id));
+        flight.anims.forEach((a) => {
+          try {
+            a.cancel();
+          } catch {
+            /* ignore */
+          }
+        });
+        delete window.__veritasIntroFlight;
+      }
       anims.forEach((a) => {
         try {
           a.cancel();

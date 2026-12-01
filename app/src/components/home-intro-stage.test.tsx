@@ -1,10 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, cleanup, act } from "@testing-library/react";
 import {
+  INTRO_ABORT_EVENT,
   INTRO_CLASS,
   INTRO_FULL_CLASS,
   INTRO_LITE_CLASS,
+  INTRO_READY_EVENT,
   INTRO_T0_ATTR,
+  INTRO_WAIT_CLASS,
   JS_CLASS,
   consumeIntro,
   resetIntroForTests,
@@ -47,6 +50,7 @@ beforeEach(() => {
   document.documentElement.className = "";
   document.documentElement.removeAttribute(INTRO_T0_ATTR);
   document.body.innerHTML = "";
+  Object.defineProperty(document, "fonts", { value: undefined, configurable: true, writable: true });
   mockMatchMedia(false);
 });
 
@@ -56,7 +60,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("HomeIntroStage (Round 4 unified 1100ms FLIP + reveal)", () => {
+describe("HomeIntroStage (Stage-ready T0 + Round 4 1100ms FLIP)", () => {
   it("computes exact 1100ms FLIP flight (1000–2100ms, opacity 1) into .header-brand .brand-word and unmounts after 2100–2200ms handoff", async () => {
     document.documentElement.classList.add(JS_CLASS, INTRO_CLASS, INTRO_FULL_CLASS);
     document.documentElement.setAttribute(INTRO_T0_ATTR, "0");
@@ -140,6 +144,56 @@ describe("HomeIntroStage (Round 4 unified 1100ms FLIP + reveal)", () => {
     }
   });
 
+  it("stays mounted during intro-wait on cold hydration, adopts flight on veritas:intro-ready, and unmounts on handoff or abort", async () => {
+    document.documentElement.classList.add(JS_CLASS, INTRO_CLASS, INTRO_WAIT_CLASS);
+    vi.spyOn(performance, "now").mockReturnValue(1900);
+
+    const { container } = render(<HomeIntroStage />);
+    expect(container.querySelector(".intro-stage")).not.toBeNull();
+
+    // Cold font finishes late at t = 1900ms and head script dispatches veritas:intro-ready
+    let resolveHandoff!: () => void;
+    const handoffFinished = new Promise<void>((r) => {
+      resolveHandoff = r;
+    });
+    window.__veritasIntroFlight = {
+      anims: [
+        { finished: Promise.resolve(), cancel: vi.fn() } as unknown as Animation,
+        { finished: handoffFinished, cancel: vi.fn() } as unknown as Animation,
+      ],
+      timers: [],
+      done: false,
+      doneAt: 2200,
+    };
+    document.documentElement.setAttribute(INTRO_T0_ATTR, "1900");
+    document.documentElement.classList.remove(INTRO_WAIT_CLASS);
+    document.documentElement.classList.add(INTRO_FULL_CLASS);
+
+    act(() => {
+      window.dispatchEvent(new Event(INTRO_READY_EVENT));
+    });
+    expect(container.querySelector(".intro-stage")).not.toBeNull();
+    expect(container.querySelector(".intro-stage")).toHaveClass("intro-stage--hydrated");
+
+    await act(async () => {
+      resolveHandoff();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector(".intro-stage")).toBeNull();
+
+    // Abort path (e.g. blocked font or 4000ms watchdog) unmounts immediately
+    resetIntroForTests();
+    document.documentElement.className = "";
+    document.documentElement.classList.add(JS_CLASS, INTRO_CLASS, INTRO_WAIT_CLASS);
+    const second = render(<HomeIntroStage />);
+    expect(second.container.querySelector(".intro-stage")).not.toBeNull();
+    act(() => {
+      window.dispatchEvent(new Event(INTRO_ABORT_EVENT));
+    });
+    expect(second.container.querySelector(".intro-stage")).toBeNull();
+  });
+
   it("falls back cleanly on <640px when .brand-word is hidden (width 0) and unmounts at 1850ms", () => {
     vi.useFakeTimers();
     document.documentElement.classList.add(JS_CLASS, INTRO_CLASS, INTRO_FULL_CLASS);
@@ -198,38 +252,7 @@ describe("HomeIntroStage (Round 4 unified 1100ms FLIP + reveal)", () => {
     }
   });
 
-  it("adopts an already-scheduled pre-hydration head flight without re-animating and unmounts when done", async () => {
-    document.documentElement.classList.add(JS_CLASS, INTRO_CLASS, INTRO_FULL_CLASS);
-    document.documentElement.setAttribute(INTRO_T0_ATTR, "0");
-    vi.spyOn(performance, "now").mockReturnValue(400);
-
-    let resolveHandoff!: () => void;
-    const handoffFinished = new Promise<void>((r) => {
-      resolveHandoff = r;
-    });
-    window.__veritasIntroFlight = {
-      anims: [
-        { finished: Promise.resolve(), cancel: vi.fn() } as unknown as Animation,
-        { finished: handoffFinished, cancel: vi.fn() } as unknown as Animation,
-      ],
-      timers: [],
-      done: false,
-      doneAt: 2200,
-    };
-
-    const { container } = render(<HomeIntroStage />);
-    expect(container.querySelector(".intro-stage")).not.toBeNull();
-    expect(container.querySelector(".intro-stage")).toHaveClass("intro-stage--hydrated");
-
-    await act(async () => {
-      resolveHandoff();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(container.querySelector(".intro-stage")).toBeNull();
-  });
-
-  it("arms lite tier and unmounts immediately on SPA return without intro-full", () => {
+  it("arms lite tier and unmounts immediately on SPA return without intro-wait or intro-full", () => {
     consumeIntro();
     const { container } = render(<HomeIntroStage />);
     expect(container.querySelector(".intro-stage")).toBeNull();
