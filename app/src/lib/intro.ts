@@ -1,4 +1,4 @@
-// Homepage entrance choreography (Round 2: full micro-sink + lite slowed cascade).
+// Homepage entrance choreography (Round 3: slow FLIP flight into fixed header + slowed lite return).
 //
 // Contract:
 // - Server HTML never carries a hidden initial state. The layout head script adds
@@ -6,17 +6,18 @@
 //   + `data-intro-t0`. Without JS or `html.intro`, every element renders statically.
 // - Full tier (`html.intro-full`, hard load on "/"):
 //   - 0–250ms: black curtain + centered Newsreader 600 "Veritas" fade-in (opacity 0→1, ease-out)
-//   - 0–900ms: page hydrates and data mounts quietly behind the curtain
-//   - 900–1050ms: 150ms quiet beat (wordmark completely still)
-//   - 1050–1750ms: slow micro-sink (-14px→0, 700ms, cubic-bezier(0.16, 1, 0.3, 1), opacity 1)
-//   - 1450–1900ms: layered tail overlap — curtain dissolves (450ms), hero title rises (450ms,
-//     60ms stagger), price panel & live markets fade in (400ms); wordmark dissolves 1750–1900ms
-//   - <= 2000ms: clean exit with zero residual transforms/classes
+//   - 0–850ms: page hydrates and data mounts quietly behind the curtain
+//   - 850–1000ms: 150ms quiet beat (wordmark completely still)
+//   - 1000–1850ms: slow FLIP flight into `.header-brand .brand-word` (850ms,
+//     cubic-bezier(0.22, 1, 0.36, 1), opacity 1 throughout; seamless handoff 1790–1950ms)
+//   - 1500–1990ms: overlapping tail — curtain dissolves (450ms), hero title lines rise
+//     (450ms, 60ms stagger), price panel & live markets fade in (400ms)
+//   - <= 2000ms: clean exit with zero residual transforms/classes (hard cap 2000ms)
 // - Lite tier (`html.intro-lite`, SPA return to "/"):
-//   - No curtain, no wordmark beat, fixed header untouched.
-//   - Slowed cascade (~1.3x durations, +20ms stagger gaps, unchanged easing), <= 1000ms.
-// - Only transform (translate3d) and opacity animate, with fill `backwards` on resting
-//   elements so post-animation layout and styles have zero residue.
+//   - Unchanged from Round 2: no curtain, no wordmark beat, fixed header untouched,
+//     slowed cascade (~1.3x durations, +20ms stagger gaps), <= 1000ms.
+// - Only transform (translate3d / scale) and opacity animate, with fill `backwards` on
+//   resting elements so post-animation layout and styles have zero residue.
 
 export const JS_CLASS = "js";
 export const INTRO_CLASS = "intro";
@@ -42,8 +43,8 @@ export const ROW_EASING = "cubic-bezier(0.16, 1, 0.3, 1)";
 const MAX_DELAY_MS = ROW_CASCADE_MAX_MS - ROW_DURATION_MS;
 
 export const FULL_CASCADE_SPEC = {
-  prices: { floorMs: 1540, capMs: 140 },
-  markets: { floorMs: 1580, capMs: 100 },
+  prices: { floorMs: 1610, capMs: 80 },
+  markets: { floorMs: 1630, capMs: 60 },
   risePx: ROW_RISE_PX,
   staggerMs: ROW_STAGGER_MS,
   durationMs: ROW_DURATION_MS,
@@ -60,12 +61,6 @@ export const LITE_CASCADE_SPEC = {
 type CascadeSlot = "prices" | "markets";
 type IntroTier = "full" | "lite";
 
-declare global {
-  interface Window {
-    __veritasIntroTimer?: number;
-  }
-}
-
 let hasNavigated = false;
 let consumed = false;
 let liteT0: number | null = null;
@@ -73,14 +68,29 @@ const playedSlots = new Set<CascadeSlot>();
 const activeRowAnimations = new Set<Animation>();
 let activeReleaseCleanup: (() => void) | null = null;
 
+export interface IntroFlightHandle {
+  anims: Animation[];
+  timers: number[];
+  done: boolean;
+  doneAt: number;
+}
+
+declare global {
+  interface Window {
+    __veritasIntroFlight?: IntroFlightHandle;
+    __veritasIntroTimer?: number;
+  }
+}
+
 /**
  * Head-script snippet kept as a single plain string literal (no template-literal `+`
  * concatenation) to avoid Next.js / SWC constant-folding corruption in production builds.
- * Arms `html.intro` + `html.intro-full` on "/" and sets a 2000ms hard safety cleanup
- * in case hydration is delayed. All curtain/wordmark motion runs on the CSS compositor.
+ * Arms `html.intro` + `html.intro-full` on "/" and schedules the compositor-thread
+ * wordmark FLIP flight on DOMContentLoaded (1000–1850ms flight + 1850–1950ms handoff)
+ * so takeoff never waits for React bundle hydration.
  */
 export const INTRO_HEAD_SCRIPT =
-  "try{var d=document.documentElement;d.classList.add('js');if(location.pathname==='/'&&!(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches)){d.classList.add('intro','intro-full');d.setAttribute('data-intro-t0',String(Math.round(performance.now())));window.__veritasIntroTimer=setTimeout(function(){if(d.classList.contains('intro-full')){d.classList.remove('intro','intro-full');d.removeAttribute('data-intro-t0');var s=document.querySelector('.intro-stage');if(s)s.style.display='none'}},2000)}}catch(e){}";
+  "try{var d=document.documentElement;d.classList.add('js');if(location.pathname==='/'&&!(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches)){d.classList.add('intro','intro-full');var t0=Math.round(performance.now());d.setAttribute('data-intro-t0',String(t0));window.__veritasIntroTimer=setTimeout(function(){if(d.classList.contains('intro-full')){d.classList.remove('intro','intro-full');d.removeAttribute('data-intro-t0');var s=document.querySelector('.intro-stage');if(s)s.style.display='none'}},2000);var launched=false;var boot=function(){if(launched||!d.classList.contains('intro-full'))return;var st=document.querySelector('.intro-stage');var wm=document.querySelector('.intro-wordmark');if(!st||!wm||st.classList.contains('intro-stage--hydrated'))return;launched=true;var cu=document.querySelector('.intro-curtain');var launch=function(retried){if(!d.classList.contains('intro-full')||!wm.isConnected||st.classList.contains('intro-stage--hydrated'))return;var sr=wm.getBoundingClientRect();if(sr.width===0&&!retried){requestAnimationFrame(function(){launch(true)});return}var tg=document.querySelector('.header-brand .brand-word');var tr=tg?tg.getBoundingClientRect():null;var ca=cu&&cu.getAnimations?cu.getAnimations()[0]:null;var ct=ca&&ca.currentTime!=null?(typeof ca.currentTime==='number'?ca.currentTime:Number(ca.currentTime.value)):NaN;var el=isFinite(ct)&&ct>=0?ct:Math.max(0,performance.now()-t0);st.setAttribute('data-intro-flight','1');if(typeof wm.animate!=='function')return;var h={anims:[],timers:[],done:false,doneAt:1950};window.__veritasIntroFlight=h;var hide=function(){h.done=true;if(st.isConnected)st.style.display='none'};if(tr&&tr.width>0&&tr.height>0&&sr.width>0){if(el>=1850){hide();return}var sc=tr.width/sr.width;var dx=(tr.left+tr.width/2)-(sr.left+sr.width/2);var dy=(tr.top+tr.height/2)-(sr.top+sr.height/2);var end='translate3d('+dx.toFixed(2)+'px,'+dy.toFixed(2)+'px,0) scale('+sc.toFixed(4)+')';var fd=Math.max(0,1000-el);var fdur=el<=1000?850:Math.max(180,1850-el);var od=Math.max(fd+fdur,1850-el);var a1=wm.animate([{transform:'translate3d(0,0,0) scale(1)'},{transform:end}],{delay:fd,duration:fdur,easing:'cubic-bezier(0.22,1,0.36,1)',fill:'forwards'});var a2=wm.animate([{opacity:1},{opacity:0}],{delay:od,duration:100,easing:'cubic-bezier(0,0,1,1)',fill:'forwards'});h.anims.push(a1,a2);a2.finished.then(hide,function(){});h.timers.push(setTimeout(hide,Math.max(od+140,1950-el+40)))}else{h.doneAt=1950;if(el>=1950){hide();return}if(el<1550){var md=Math.max(0,1000-el);var mdur=el<=1000?550:Math.max(150,1550-el);h.anims.push(wm.animate([{opacity:1,transform:'translate3d(0,0,0) scale(1)'},{opacity:0,transform:'translate3d(0,-18px,0) scale(0.92)'}],{delay:md,duration:mdur,easing:'cubic-bezier(0.22,1,0.36,1)',fill:'forwards'}))}h.timers.push(setTimeout(hide,Math.max(0,1950-el)))}};var f=document.fonts;var el0=Math.max(0,performance.now()-t0);if(!f||!f.check||f.check('600 18px \"Newsreader\"')||el0>=900){launch(false)}else{st.setAttribute('data-intro-flight','1');var go=false;var once=function(){if(!go){go=true;launch(false)}};setTimeout(once,Math.max(0,920-el0));f.load('600 18px \"Newsreader\"').then(once,once)}};if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',boot,{once:true})}else{boot()}}}catch(e){}";
 
 function prefersReducedMotion(): boolean {
   return (
@@ -101,17 +111,32 @@ function cancelActiveRowAnimations(): void {
   activeRowAnimations.clear();
 }
 
-function clearHeadIntroTimer(): void {
+function clearHeadIntroHandles(): void {
   if (typeof window === "undefined") return;
   if (window.__veritasIntroTimer !== undefined) {
     window.clearTimeout(window.__veritasIntroTimer);
     delete window.__veritasIntroTimer;
   }
+  const flight = window.__veritasIntroFlight;
+  if (flight) {
+    flight.timers.forEach((id) => window.clearTimeout(id));
+    flight.anims.forEach((anim) => {
+      try {
+        anim.cancel();
+      } catch {
+        /* ignore */
+      }
+    });
+    delete window.__veritasIntroFlight;
+  }
 }
 
 function clearIntroClasses(): void {
   if (typeof document === "undefined") return;
-  clearHeadIntroTimer();
+  if (typeof window !== "undefined" && window.__veritasIntroTimer !== undefined) {
+    window.clearTimeout(window.__veritasIntroTimer);
+    delete window.__veritasIntroTimer;
+  }
   const root = document.documentElement;
   root.classList.remove(INTRO_CLASS, INTRO_FULL_CLASS, INTRO_LITE_CLASS);
   root.removeAttribute(INTRO_T0_ATTR);
@@ -327,6 +352,7 @@ export function consumeIntro(): void {
     activeReleaseCleanup();
     activeReleaseCleanup = null;
   }
+  clearHeadIntroHandles();
   cancelActiveRowAnimations();
   clearIntroClasses();
 }
@@ -340,6 +366,6 @@ export function resetIntroForTests(): void {
     activeReleaseCleanup();
     activeReleaseCleanup = null;
   }
-  clearHeadIntroTimer();
+  clearHeadIntroHandles();
   cancelActiveRowAnimations();
 }
