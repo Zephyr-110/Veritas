@@ -1108,16 +1108,16 @@ html.intro-full .intro-stage {
   to { opacity: 0; transform: none; }
 }
 @keyframes intro-word-in {
-  from { opacity: 0; transform: translate3d(0, 8px, 0); }
-  to { opacity: 1; transform: none; }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
-@keyframes intro-word-fallback-out {
-  from { opacity: 1; transform: none; }
-  to { opacity: 0; transform: none; }
+@keyframes intro-word-sink {
+  from { transform: translate3d(0, -14px, 0); }
+  to { transform: translate3d(0, 0, 0); }
 }
-@keyframes intro-opacity-in {
-  from { opacity: 0; transform: none; }
-  to { opacity: 1; transform: none; }
+@keyframes intro-word-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
 }
 @keyframes intro-line-full {
   from { opacity: 0; transform: translate3d(0, 108%, 0); }
@@ -1143,116 +1143,90 @@ html.intro-full .intro-stage {
   from { opacity: 0; transform: translate3d(0, 10px, 0); }
   to { opacity: 1; transform: none; }
 }
-@keyframes intro-rise-12 {
-  from { opacity: 0; transform: translate3d(0, 12px, 0); }
-  to { opacity: 1; transform: none; }
-}
-@keyframes intro-rise-14 {
-  from { opacity: 0; transform: translate3d(0, 14px, 0); }
-  to { opacity: 1; transform: none; }
-}
 
 html.intro .masthead .line-mask {
   clip-path: inset(0 -100vmax);
 }
 
-/* Full tier (hard load on "/") */
+/* Full tier (hard load on "/", Round 2 micro-sink + 3-layer tail <= 2000ms) */
 html.intro-full .intro-curtain {
-  animation: intro-curtain-out 460ms cubic-bezier(0.4, 0, 0.2, 1) 560ms forwards;
+  animation: intro-curtain-out 450ms cubic-bezier(0.4, 0, 0.2, 1) 1450ms forwards;
   will-change: opacity;
-}
-html.intro-full .intro-wordmark-glyph {
-  animation: intro-word-in 260ms cubic-bezier(0.22, 0.8, 0.3, 1) 0ms backwards;
-  will-change: transform, opacity;
 }
 html.intro-full .intro-wordmark {
-  will-change: transform, opacity;
+  animation: intro-word-sink 700ms cubic-bezier(0.16, 1, 0.3, 1) 1050ms both;
+  will-change: transform;
 }
-html.intro-full .intro-stage:not(.intro-stage--hydrated):not([data-intro-flight="1"]) .intro-wordmark {
-  animation: intro-word-fallback-out 100ms cubic-bezier(0, 0, 1, 1) 1060ms forwards;
-}
-html.intro-full .app-header nav,
-html.intro-full .app-header > div > div:last-child {
-  animation: intro-opacity-in 280ms cubic-bezier(0.22, 1, 0.36, 1) 780ms backwards;
+html.intro-full .intro-wordmark-glyph {
+  animation:
+    intro-word-in 250ms ease-out 0ms backwards,
+    intro-word-out 150ms ease-out 1750ms forwards;
   will-change: opacity;
-}
-html.intro-full .header-brand svg {
-  animation: intro-opacity-in 260ms cubic-bezier(0.22, 1, 0.36, 1) 760ms backwards;
-  will-change: opacity;
-}
-@media (min-width: 640px) {
-  html.intro-full .header-brand svg {
-    animation: intro-opacity-in 220ms cubic-bezier(0.22, 1, 0.36, 1) 940ms backwards;
-  }
-  html.intro-full .header-brand .brand-word {
-    animation: intro-opacity-in 100ms cubic-bezier(0, 0, 1, 1) 1040ms backwards;
-    will-change: opacity;
-  }
 }
 html.intro-full #masthead .intro-badge {
-  animation: intro-rise-6 260ms cubic-bezier(0.22, 0.8, 0.3, 1) 820ms backwards;
+  animation: intro-rise-6 280ms cubic-bezier(0.22, 0.8, 0.3, 1) 1450ms backwards;
   will-change: transform, opacity;
 }
 html.intro-full #masthead h1 .line-mask:nth-child(1) .line-inner {
-  animation: intro-line-full 520ms cubic-bezier(0.22, 0.8, 0.3, 1) 870ms backwards;
+  animation: intro-line-full 450ms cubic-bezier(0.22, 0.8, 0.3, 1) 1450ms backwards;
   will-change: transform, opacity;
 }
 html.intro-full #masthead h1 .line-mask:nth-child(2) .line-inner {
-  animation: intro-line-full 520ms cubic-bezier(0.22, 0.8, 0.3, 1) 935ms backwards;
+  animation: intro-line-full 450ms cubic-bezier(0.22, 0.8, 0.3, 1) 1510ms backwards;
   will-change: transform, opacity;
 }
 html.intro-full .home-sub.intro-sub {
-  animation: intro-rise-12 420ms cubic-bezier(0.22, 0.8, 0.3, 1) 1020ms backwards;
+  animation: intro-rise-10 380ms cubic-bezier(0.22, 0.8, 0.3, 1) 1520ms backwards;
   will-change: transform, opacity;
 }
 html.intro-full .intro-cta {
-  animation: intro-rise-12 420ms cubic-bezier(0.22, 0.8, 0.3, 1) 1090ms backwards;
+  animation: intro-rise-10 340ms cubic-bezier(0.22, 0.8, 0.3, 1) 1560ms backwards;
   will-change: transform, opacity;
 }
 html.intro-full .home-prices {
-  animation: intro-rise-14 460ms cubic-bezier(0.16, 1, 0.3, 1) 960ms backwards;
+  animation: intro-rise-10 400ms cubic-bezier(0.16, 1, 0.3, 1) 1500ms backwards;
   will-change: transform, opacity;
 }
 html.intro-full .intro-live-head {
-  animation: intro-rise-10 380ms cubic-bezier(0.16, 1, 0.3, 1) 1160ms backwards;
+  animation: intro-rise-8 380ms cubic-bezier(0.16, 1, 0.3, 1) 1520ms backwards;
   will-change: transform, opacity;
 }
 html.intro-full .intro-live-body {
-  animation: intro-rise-12 400ms cubic-bezier(0.16, 1, 0.3, 1) 1220ms backwards;
+  animation: intro-rise-8 400ms cubic-bezier(0.16, 1, 0.3, 1) 1540ms backwards;
   will-change: transform, opacity;
 }
 
-/* Lite tier (in-app navigation returning to "/") */
+/* Lite tier (in-app navigation returning to "/", ~1.3x durations & +20ms stagger <= 1000ms) */
 html.intro-lite #masthead .intro-badge {
-  animation: intro-rise-5 220ms cubic-bezier(0.22, 0.8, 0.3, 1) 0ms backwards;
+  animation: intro-rise-5 285ms cubic-bezier(0.22, 0.8, 0.3, 1) 0ms backwards;
   will-change: transform, opacity;
 }
 html.intro-lite #masthead h1 .line-mask:nth-child(1) .line-inner {
-  animation: intro-line-lite 420ms cubic-bezier(0.22, 0.8, 0.3, 1) 30ms backwards;
+  animation: intro-line-lite 545ms cubic-bezier(0.22, 0.8, 0.3, 1) 50ms backwards;
   will-change: transform, opacity;
 }
 html.intro-lite #masthead h1 .line-mask:nth-child(2) .line-inner {
-  animation: intro-line-lite 420ms cubic-bezier(0.22, 0.8, 0.3, 1) 85ms backwards;
+  animation: intro-line-lite 545ms cubic-bezier(0.22, 0.8, 0.3, 1) 125ms backwards;
   will-change: transform, opacity;
 }
 html.intro-lite .home-sub.intro-sub {
-  animation: intro-rise-10 340ms cubic-bezier(0.22, 0.8, 0.3, 1) 140ms backwards;
+  animation: intro-rise-10 440ms cubic-bezier(0.22, 0.8, 0.3, 1) 200ms backwards;
   will-change: transform, opacity;
 }
 html.intro-lite .intro-cta {
-  animation: intro-rise-10 340ms cubic-bezier(0.22, 0.8, 0.3, 1) 195ms backwards;
+  animation: intro-rise-10 440ms cubic-bezier(0.22, 0.8, 0.3, 1) 275ms backwards;
   will-change: transform, opacity;
 }
 html.intro-lite .home-prices {
-  animation: intro-rise-10 380ms cubic-bezier(0.16, 1, 0.3, 1) 90ms backwards;
+  animation: intro-rise-10 495ms cubic-bezier(0.16, 1, 0.3, 1) 140ms backwards;
   will-change: transform, opacity;
 }
 html.intro-lite .intro-live-head {
-  animation: intro-rise-8 320ms cubic-bezier(0.16, 1, 0.3, 1) 230ms backwards;
+  animation: intro-rise-8 415ms cubic-bezier(0.16, 1, 0.3, 1) 330ms backwards;
   will-change: transform, opacity;
 }
 html.intro-lite .intro-live-body {
-  animation: intro-rise-10 340ms cubic-bezier(0.16, 1, 0.3, 1) 270ms backwards;
+  animation: intro-rise-10 440ms cubic-bezier(0.16, 1, 0.3, 1) 390ms backwards;
   will-change: transform, opacity;
 }
 
@@ -1371,10 +1345,6 @@ input[type="range"]:active::-moz-range-thumb {
   html.intro-full .intro-curtain,
   html.intro-full .intro-wordmark,
   html.intro-full .intro-wordmark-glyph,
-  html.intro-full .app-header nav,
-  html.intro-full .app-header > div > div:last-child,
-  html.intro-full .header-brand svg,
-  html.intro-full .header-brand .brand-word,
   html.intro-full #masthead .intro-badge,
   html.intro-full #masthead h1 .line-inner,
   html.intro-full .home-sub.intro-sub,

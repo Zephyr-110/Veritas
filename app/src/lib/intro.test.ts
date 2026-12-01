@@ -1,5 +1,8 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
+  FULL_CASCADE_SPEC,
   FULL_SAFETY_MS,
   INTRO_CLASS,
   INTRO_FULL_CLASS,
@@ -8,6 +11,7 @@ import {
   INTRO_LITE_CLASS,
   INTRO_T0_ATTR,
   JS_CLASS,
+  LITE_CASCADE_SPEC,
   LITE_JOIN_MS,
   LITE_SAFETY_MS,
   ROW_CASCADE_MAX_MS,
@@ -78,7 +82,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("intro choreography contract", () => {
+describe("intro choreography contract (Round 2)", () => {
   it("head script parses cleanly and adds js + intro + intro-full on / only when reduced motion is off", () => {
     expect(INTRO_HEAD_SCRIPT).toContain("d.classList.add('js')");
     expect(INTRO_HEAD_SCRIPT).toContain("d.classList.add('intro','intro-full')");
@@ -110,7 +114,26 @@ describe("intro choreography contract", () => {
     expect(document.documentElement.getAttribute(INTRO_T0_ATTR)).toBeNull();
   });
 
-  it("caps cascade timing so total duration stays <= 800ms", () => {
+  it("head script schedules 2000ms hard safety cleanup when hydration is delayed", () => {
+    vi.useFakeTimers();
+    const stage = document.createElement("div");
+    stage.className = "intro-stage";
+    document.body.appendChild(stage);
+
+    new Function(INTRO_HEAD_SCRIPT)();
+    expect(document.documentElement.classList.contains(INTRO_FULL_CLASS)).toBe(true);
+
+    vi.advanceTimersByTime(1999);
+    expect(document.documentElement.classList.contains(INTRO_FULL_CLASS)).toBe(true);
+
+    vi.advanceTimersByTime(1);
+    expect(document.documentElement.classList.contains(INTRO_CLASS)).toBe(false);
+    expect(document.documentElement.classList.contains(INTRO_FULL_CLASS)).toBe(false);
+    expect(document.documentElement.getAttribute(INTRO_T0_ATTR)).toBeNull();
+    expect(stage.style.display).toBe("none");
+  });
+
+  it("caps cascade timing so total full <= 2000ms, lite <= 1000ms, and single cascade <= 800ms", () => {
     expect(ROW_RISE_PX).toBeGreaterThanOrEqual(8);
     expect(ROW_RISE_PX).toBeLessThanOrEqual(12);
     expect(ROW_STAGGER_MS).toBeGreaterThanOrEqual(40);
@@ -118,13 +141,29 @@ describe("intro choreography contract", () => {
     for (let i = 0; i < 30; i += 1) {
       expect(cascadeDelay(i) + ROW_DURATION_MS).toBeLessThanOrEqual(ROW_CASCADE_MAX_MS);
     }
+
+    // Full tier row cascades complete within 2000ms
+    expect(
+      FULL_CASCADE_SPEC.prices.floorMs + FULL_CASCADE_SPEC.prices.capMs + FULL_CASCADE_SPEC.durationMs
+    ).toBeLessThanOrEqual(FULL_SAFETY_MS);
+    expect(
+      FULL_CASCADE_SPEC.markets.floorMs + FULL_CASCADE_SPEC.markets.capMs + FULL_CASCADE_SPEC.durationMs
+    ).toBeLessThanOrEqual(FULL_SAFETY_MS);
+
+    // Lite tier row cascades (~1.3x duration, +20ms stagger) complete within 1000ms
+    expect(
+      LITE_CASCADE_SPEC.prices.floorMs + LITE_CASCADE_SPEC.prices.capMs + LITE_CASCADE_SPEC.durationMs
+    ).toBeLessThanOrEqual(LITE_SAFETY_MS);
+    expect(
+      LITE_CASCADE_SPEC.markets.floorMs + LITE_CASCADE_SPEC.markets.capMs + LITE_CASCADE_SPEC.durationMs
+    ).toBeLessThanOrEqual(LITE_SAFETY_MS);
   });
 
-  it("applies full-tier floor delays before curtain clears, starts immediately after floor, and skips late arrivals", () => {
+  it("applies full-tier 1450–1900ms tail floor delays, starts immediately after floor, and skips late arrivals", () => {
     document.documentElement.classList.add(JS_CLASS, INTRO_CLASS, INTRO_FULL_CLASS);
     document.documentElement.setAttribute(INTRO_T0_ATTR, "100");
-    // Early arrival at t_mount = 300ms (elapsed = 300ms < prices floor 1080ms -> baseDelay = 780ms)
-    vi.spyOn(performance, "now").mockReturnValue(400);
+    // Data arrives during 0–900ms quiet assembly (elapsed = 400ms < prices floor 1540ms -> baseDelay = 1140ms)
+    vi.spyOn(performance, "now").mockReturnValue(500);
 
     const priceRows = makeRows(6);
     expect(playIntroCascade("prices", priceRows)).toBe(6);
@@ -133,32 +172,31 @@ describe("intro choreography contract", () => {
       { opacity: 1, transform: "none" },
     ]);
     expect((priceRows[0].animate as ReturnType<typeof vi.fn>).mock.calls[0][1]).toMatchObject({
-      duration: ROW_DURATION_MS,
-      delay: 780,
+      duration: FULL_CASCADE_SPEC.durationMs,
+      delay: 1140,
       fill: "backwards",
     });
     expect((priceRows[5].animate as ReturnType<typeof vi.fn>).mock.calls[0][1]).toMatchObject({
-      duration: ROW_DURATION_MS,
-      delay: 780 + 225,
+      duration: FULL_CASCADE_SPEC.durationMs,
+      delay: 1140 + FULL_CASCADE_SPEC.prices.capMs,
       fill: "backwards",
     });
 
     // Second call for same slot must not replay
     expect(playIntroCascade("prices", makeRows(6))).toBe(0);
 
-    // Markets arriving after 1280ms floor (elapsed = 1400ms <= 2500ms) start with 0ms baseDelay
-    vi.spyOn(performance, "now").mockReturnValue(1500);
+    // Markets arriving after 1580ms floor (elapsed = 1700ms <= 2500ms) start immediately (baseDelay = 0)
+    vi.spyOn(performance, "now").mockReturnValue(1800);
     const marketRows = makeRows(7);
     expect(playIntroCascade("markets", marketRows)).toBe(7);
     expect((marketRows[0].animate as ReturnType<typeof vi.fn>).mock.calls[0][1]).toMatchObject({
-      duration: ROW_DURATION_MS,
+      duration: FULL_CASCADE_SPEC.durationMs,
       delay: 0,
       fill: "backwards",
     });
-    // Market slot cap is 200ms (i = 5 -> min(225, 200) = 200)
     expect((marketRows[5].animate as ReturnType<typeof vi.fn>).mock.calls[0][1]).toMatchObject({
-      duration: ROW_DURATION_MS,
-      delay: 200,
+      duration: FULL_CASCADE_SPEC.durationMs,
+      delay: FULL_CASCADE_SPEC.markets.capMs,
       fill: "backwards",
     });
 
@@ -172,7 +210,7 @@ describe("intro choreography contract", () => {
     expect(lateMarkets[0].animate).not.toHaveBeenCalled();
   });
 
-  it("arms lite tier only after navigating away from / and uses lite floor/cap timings", () => {
+  it("arms lite tier only after navigating away from / and uses slowed (~1.3x, +20ms) timings <= 1000ms", () => {
     // Initial mount before navigation cannot arm lite tier
     expect(armReturnIntro()).toBe(false);
     expect(document.documentElement.classList.contains(INTRO_LITE_CLASS)).toBe(false);
@@ -180,7 +218,7 @@ describe("intro choreography contract", () => {
     // Navigate away -> marks session navigated
     consumeIntro();
 
-    // If intro-full is somehow active, armReturnIntro must not overwrite it
+    // If intro-full is active, armReturnIntro must not overwrite it
     document.documentElement.classList.add(INTRO_CLASS, INTRO_FULL_CLASS);
     expect(armReturnIntro()).toBe(false);
     document.documentElement.classList.remove(INTRO_CLASS, INTRO_FULL_CLASS);
@@ -201,7 +239,7 @@ describe("intro choreography contract", () => {
     // Already armed -> idempotent no-op
     expect(armReturnIntro()).toBe(false);
 
-    // Lite prices cascade at elapsed = 20ms (floor 170ms -> baseDelay = 150ms, cap = 200ms, rise = 8px, dur = 300ms)
+    // Lite prices cascade at elapsed = 20ms (floor 240ms -> baseDelay = 220ms, stagger 60ms, cap 240ms, dur 390ms)
     vi.spyOn(performance, "now").mockReturnValue(5020);
     const priceRows = makeRows(6);
     expect(playIntroCascade("prices", priceRows)).toBe(6);
@@ -210,28 +248,33 @@ describe("intro choreography contract", () => {
       { opacity: 1, transform: "none" },
     ]);
     expect((priceRows[0].animate as ReturnType<typeof vi.fn>).mock.calls[0][1]).toMatchObject({
-      duration: 300,
-      delay: 150,
+      duration: 390,
+      delay: 220,
+      fill: "backwards",
+    });
+    expect((priceRows[1].animate as ReturnType<typeof vi.fn>).mock.calls[0][1]).toMatchObject({
+      duration: 390,
+      delay: 220 + 60,
       fill: "backwards",
     });
     expect((priceRows[5].animate as ReturnType<typeof vi.fn>).mock.calls[0][1]).toMatchObject({
-      duration: 300,
-      delay: 150 + 200,
+      duration: 390,
+      delay: 220 + 240,
       fill: "backwards",
     });
 
-    // Lite markets cascade at elapsed = 50ms (floor 310ms -> baseDelay = 260ms, cap = 160ms)
+    // Lite markets cascade at elapsed = 50ms (floor 410ms -> baseDelay = 360ms, cap 180ms, dur 390ms)
     vi.spyOn(performance, "now").mockReturnValue(5050);
     const marketRows = makeRows(6);
     expect(playIntroCascade("markets", marketRows)).toBe(6);
     expect((marketRows[0].animate as ReturnType<typeof vi.fn>).mock.calls[0][1]).toMatchObject({
-      duration: 300,
-      delay: 260,
+      duration: 390,
+      delay: 360,
       fill: "backwards",
     });
     expect((marketRows[5].animate as ReturnType<typeof vi.fn>).mock.calls[0][1]).toMatchObject({
-      duration: 300,
-      delay: 260 + 160,
+      duration: 390,
+      delay: 360 + 180,
       fill: "backwards",
     });
 
@@ -252,7 +295,7 @@ describe("intro choreography contract", () => {
     expect(playIntroCascade("prices", makeRows(3))).toBe(0);
   });
 
-  it("watches scope and header animations, cleans all intro classes on finish, and cancels active rows on consumeIntro", async () => {
+  it("watches intro animations, cleans all intro classes on finish, and cancels active rows on consumeIntro", async () => {
     document.documentElement.classList.add(JS_CLASS, INTRO_CLASS, INTRO_FULL_CLASS);
     document.documentElement.setAttribute(INTRO_T0_ATTR, "0");
 
@@ -272,14 +315,13 @@ describe("intro choreography contract", () => {
     const header = document.createElement("header");
     header.className = "app-header";
     header.getAnimations = () =>
-      [{ animationName: "intro-opacity-in", finished: headerFinished } as unknown as Animation];
+      [{ animationName: "intro-curtain-out", finished: headerFinished } as unknown as Animation];
     document.body.appendChild(header);
 
     releaseIntroWhenDone(scope);
     resolveScope();
     await Promise.resolve();
     await Promise.resolve();
-    // Header animation is still running -> classes must remain
     expect(document.documentElement.classList.contains(INTRO_FULL_CLASS)).toBe(true);
 
     resolveHeader();
@@ -310,7 +352,6 @@ describe("intro choreography contract", () => {
   it("enforces hard safety timeouts (2000ms full / 1000ms lite) if animations stall", () => {
     vi.useFakeTimers();
 
-    // Full tier stalled animation
     document.documentElement.classList.add(JS_CLASS, INTRO_CLASS, INTRO_FULL_CLASS);
     document.documentElement.setAttribute(INTRO_T0_ATTR, "0");
     vi.spyOn(performance, "now").mockReturnValue(0);
@@ -326,7 +367,6 @@ describe("intro choreography contract", () => {
     expect(document.documentElement.classList.contains(INTRO_FULL_CLASS)).toBe(false);
     expect(document.documentElement.getAttribute(INTRO_T0_ATTR)).toBeNull();
 
-    // Lite tier stalled animation
     consumeIntro();
     vi.spyOn(performance, "now").mockReturnValue(0);
     expect(armReturnIntro()).toBe(true);
@@ -338,62 +378,30 @@ describe("intro choreography contract", () => {
     expect(document.documentElement.classList.contains(INTRO_LITE_CLASS)).toBe(false);
   });
 
-  it("head script schedules pre-hydration FLIP wordmark flight on SSR DOM before React hydrates", () => {
-    vi.spyOn(performance, "now").mockReturnValue(20);
-    const stage = document.createElement("div");
-    stage.className = "intro-stage";
-    const curtain = document.createElement("div");
-    curtain.className = "intro-curtain";
-    const wm = document.createElement("span");
-    wm.className = "intro-wordmark";
-    wm.getBoundingClientRect = () =>
-      ({ left: 548.89, top: 366, width: 332.22, height: 168, right: 881.11, bottom: 534, x: 548.89, y: 366, toJSON: () => ({}) }) as DOMRect;
-    const animateCalls: Array<{ keyframes: Keyframe[]; options: KeyframeAnimationOptions }> = [];
-    wm.animate = vi.fn((keyframes: Keyframe[], options?: number | KeyframeAnimationOptions) => {
-      animateCalls.push({
-        keyframes,
-        options: (typeof options === "object" ? options : {}) as KeyframeAnimationOptions,
-      });
-      return { finished: Promise.resolve(), cancel: vi.fn() } as unknown as Animation;
-    }) as unknown as typeof wm.animate;
-    stage.appendChild(curtain);
-    stage.appendChild(wm);
+  it("locks globals.css to the exact Round 2 timing specification and fixed header invariant", () => {
+    const css = fs.readFileSync(path.resolve(process.cwd(), "src/app/globals.css"), "utf8");
 
-    const header = document.createElement("header");
-    header.className = "app-header";
-    const brand = document.createElement("a");
-    brand.className = "header-brand";
-    const bw = document.createElement("span");
-    bw.className = "brand-word";
-    bw.getBoundingClientRect = () =>
-      ({ left: 127, top: 14, width: 55.38, height: 28, right: 182.38, bottom: 42, x: 127, y: 14, toJSON: () => ({}) }) as DOMRect;
-    brand.appendChild(bw);
-    header.appendChild(brand);
-    document.body.appendChild(header);
-    document.body.appendChild(stage);
-
-    new Function(INTRO_HEAD_SCRIPT)();
-
-    expect(stage.getAttribute("data-intro-flight")).toBe("1");
-    expect(animateCalls).toHaveLength(2);
-    // 1440x900: dx = -560.31px, dy = -422.00px, scale = 0.1667
-    expect(animateCalls[0].keyframes).toEqual([
-      { transform: "translate3d(0,0,0) scale(1)" },
-      { transform: "translate3d(-560.31px,-422.00px,0) scale(0.1667)" },
-    ]);
-    expect(animateCalls[0].options).toMatchObject({
-      delay: 520,
-      duration: 580,
-      easing: "cubic-bezier(0.22,1,0.36,1)",
-      fill: "forwards",
-    });
-    expect(animateCalls[1].keyframes).toEqual([{ opacity: 1 }, { opacity: 0 }]);
-    expect(animateCalls[1].options).toMatchObject({
-      delay: 1060,
-      duration: 100,
-      easing: "cubic-bezier(0,0,1,1)",
-      fill: "forwards",
-    });
-    expect(window.__veritasIntroFlight).toBeDefined();
+    // 0–250ms wordmark fade-in (opacity 0->1, ease-out)
+    expect(css).toContain("intro-word-in 250ms ease-out 0ms backwards");
+    // 1050–1750ms wordmark slow micro-sink (-14px->0, 700ms, cubic-bezier(0.16, 1, 0.3, 1), opacity 1)
+    expect(css).toContain("translate3d(0, -14px, 0)");
+    expect(css).toContain("intro-word-sink 700ms cubic-bezier(0.16, 1, 0.3, 1) 1050ms both");
+    // 1750–1900ms wordmark dissolve tail aligned with curtain end
+    expect(css).toContain("intro-word-out 150ms ease-out 1750ms forwards");
+    // 1450–1900ms curtain dissolve (450ms)
+    expect(css).toContain("intro-curtain-out 450ms cubic-bezier(0.4, 0, 0.2, 1) 1450ms forwards");
+    // 1450–1960ms hero title lines (450ms, +60ms stagger)
+    expect(css).toContain("intro-line-full 450ms cubic-bezier(0.22, 0.8, 0.3, 1) 1450ms backwards");
+    expect(css).toContain("intro-line-full 450ms cubic-bezier(0.22, 0.8, 0.3, 1) 1510ms backwards");
+    // 1500–1900ms price panel fade (400ms)
+    expect(css).toContain("intro-rise-10 400ms cubic-bezier(0.16, 1, 0.3, 1) 1500ms backwards");
+    // Lite tier slowed cascade (~1.3x duration, +20ms stagger, <= 1000ms)
+    expect(css).toContain("intro-rise-5 285ms cubic-bezier(0.22, 0.8, 0.3, 1) 0ms backwards");
+    expect(css).toContain("intro-line-lite 545ms cubic-bezier(0.22, 0.8, 0.3, 1) 50ms backwards");
+    expect(css).toContain("intro-line-lite 545ms cubic-bezier(0.22, 0.8, 0.3, 1) 125ms backwards");
+    expect(css).toContain("intro-rise-10 440ms cubic-bezier(0.16, 1, 0.3, 1) 390ms backwards");
+    // Header must never animate
+    expect(css).not.toContain("nav-in");
+    expect(css).not.toContain("html.intro-full .app-header");
   });
 });
