@@ -38,6 +38,19 @@ describe("errors", () => {
       expect(parseTxError({ message: "Wallet connection cancelled by user" })).toBe(
         "errors.walletCancelled"
       );
+      expect(parseTxError({ message: "Local Network Access permission denied" })).toBe(
+        "errors.walletLoopbackBlocked"
+      );
+      expect(
+        parseTxError({
+          message: "Failed to connect to the wallet websocket at ws://localhost:54321/solana-wallet.",
+        })
+      ).toBe("errors.walletSessionTimeout");
+      expect(
+        parseTxError({
+          message: "Found no installed wallet that supports the mobile wallet protocol.",
+        })
+      ).toBe("errors.walletNotFound");
       expect(parseTxError({ message: "ECONNREFUSED" })).toBe("errors.rpc");
       expect(parseTxError({ message: "429 rate limit" })).toBe("errors.rpcRate");
     });
