@@ -22,31 +22,31 @@ pub const CLAIM_WINDOW: u64 = 2_592_000;
 // Chainlink OCR2 (Solana devnet)
 // ============================================================================
 
-/// Chainlink OCR2 程序：所有 feed 的 state 账户的 owner
+/// Chainlink OCR2 program: owner of all feed state accounts.
 #[constant]
 pub const CHAINLINK_OCR2_PROGRAM_ID: Pubkey = pubkey!("cjg3oHmg9uuPsP8D6g29NWvhySJkdYdAo9D25PRbKXJ");
 
-/// Chainlink store 程序：所有 feed（Transmissions）账户的 owner。合约不读，仅供前端 / 测试参考
+/// Chainlink Store program: owner of all feed (Transmissions) accounts (used for feed owner checks and frontend/test reference).
 pub const CHAINLINK_STORE_PROGRAM_ID: Pubkey = pubkey!("HEvSKofvBgfaexv23kMabbYqxasxU3mQ4ibBMEmJWHny");
 
-/// 一个可开盘的 Chainlink 价格 feed
+/// A supported Chainlink price feed for creating markets.
 pub struct FeedInfo {
-    /// 交易对，仅作标识
+    /// Trading pair identifier (for identification only).
     pub name: &'static str,
-    /// store 程序下的 Transmissions 账户（= state 第 16..48 字节记录的 feed）
+    /// Transmissions account owned by the Store program (matches the feed pubkey stored at bytes 16..48 of state).
     pub feed: Pubkey,
-    /// OCR2 state 账户：结算时从这里读签名者名单 / f / 当前摘要，市场绑定的就是它
+    /// OCR2 state account bound to the market; read during settlement for the signer roster, `f`, and current config digest.
     pub state: Pubkey,
-    /// state 偏移 320 处的 latest_config_digest 快照（2026-11-20 devnet）。
-    /// 仅作记录与监控：Chainlink 轮换配置后会变，合约里不要拿它做 require
+    /// Snapshot of `latest_config_digest` at byte offset 320 of state (2026-11-20 devnet).
+    /// For record-keeping and monitoring only: this changes when Chainlink rotates config, so do not require it on-chain.
     pub config_digest: [u8; 32],
-    /// 价格精度：median / 10^decimals = 美元价格（读自 feed 账户偏移 138）
+    /// Price decimals: `median / 10^decimals = USD price` (read from feed account offset 138).
     pub decimals: u8,
 }
 
-/// 白名单：只允许绑定这些官方 feed 的 state 账户。
-/// 六个 feed 全部 f = 1（每份报告 2 个签名）、4 个 oracle、摘要都在 state 偏移 320，
-/// 共用 math::ocr2::verify_report 一条验签路径。
+/// Whitelist of official feed state accounts permitted for market binding.
+/// All six feeds have `f = 1` (2 signatures per report), 4 oracles, and config digest at state offset 320,
+/// sharing the single verification path in `math::ocr2::verify_report`.
 pub const ALLOWED_FEEDS: &[FeedInfo] = &[
     FeedInfo {
         name: "BTC/USD",
@@ -92,12 +92,12 @@ pub const ALLOWED_FEEDS: &[FeedInfo] = &[
     },
 ];
 
-/// 按 state 账户地址查白名单，不在表里返回 None
+/// Look up a whitelisted feed by its OCR2 state account address; returns `None` if not listed.
 pub fn find_feed(state: &Pubkey) -> Option<&'static FeedInfo> {
     ALLOWED_FEEDS.iter().find(|f| f.state == *state)
 }
 
-/// 编译期把 64 位十六进制字符串解析成 32 字节；写错会直接编译失败
+/// Parse a 64-character hex string into 32 bytes at compile time; invalid input fails compilation.
 const fn hex32(s: &str) -> [u8; 32] {
     let b = s.as_bytes();
     assert!(b.len() == 64, "digest must be 64 hex chars");

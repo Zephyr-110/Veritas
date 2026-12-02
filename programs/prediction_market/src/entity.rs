@@ -20,12 +20,12 @@ pub struct Market {
     pub winner: Option<MarketOutcome>, // who won
     pub market_collateral_bump: u8, // market collateral bump
     pub prediction: [u8; 64],
-    pub finish_ts: u64, // 市场完成的时间戳
+    pub finish_ts: u64, // timestamp when the market was finalized
 
-    pub l_zero: i128, // 初始流动性参数
-    pub last_accrual_ts: i64, // 上次 accrual 时间戳
-    pub cum_yes_per_share: i128, // Yes 累计器
-    pub cum_no_per_share: i128, // No 累计器
+    pub l_zero: i128, // initial liquidity parameter
+    pub last_accrual_ts: i64, // timestamp of the last accrual
+    pub cum_yes_per_share: i128, // cumulative Yes tokens per LP share
+    pub cum_no_per_share: i128, // cumulative No tokens per LP share
 
     pub reserve_yes: i128,
     pub reserve_no: i128,
@@ -33,13 +33,13 @@ pub struct Market {
     pub start_ts: i64,
     pub end_ts: i64,
 
-    pub ocr2_state: Pubkey, // 该市场绑定的 Chainlink feed state账户
-    pub threshold: i64, // 阈值
-    pub decimals: u8, // 价格精度
-    pub settle_above: bool, // true 就是大于阈值，判 Yes 赢， 反之 No赢
+    pub ocr2_state: Pubkey, // Chainlink OCR2 feed state account bound to this market
+    pub threshold: i64, // price threshold
+    pub decimals: u8, // price feed decimals
+    pub settle_above: bool, // if true, Yes wins when settled_price >= threshold; if false, Yes wins when settled_price < threshold
 
-    pub settled_price: i64, // 结算用掉的读数
-    pub settled_publish_time: i64, // 读数的发布时间
+    pub settled_price: i64, // oracle price reading used for settlement
+    pub settled_publish_time: i64, // publish timestamp of the settlement reading
 }
 
 impl Market {

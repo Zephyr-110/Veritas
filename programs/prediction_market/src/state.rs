@@ -4,8 +4,8 @@ use anchor_lang::prelude::*;
 pub enum MarketStatus {
     Open,
     Resolved,
-    WindowBurn, // 日期迟到
-    StaleBurn, // 裁决迟到
+    WindowBurn, // voided: resolution window expired
+    StaleBurn, // voided: settlement oracle report exceeded max delay
 }
 
 #[derive(AnchorDeserialize, AnchorSerialize, Clone, Copy, PartialEq, Eq, InitSpace, Debug)]
