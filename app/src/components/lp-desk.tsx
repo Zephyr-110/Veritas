@@ -6,7 +6,7 @@ import { COLLATERAL_SYMBOL } from "@/lib/constants";
 import { formatFixed, fromUi, toUi } from "@/lib/format";
 import { combinedFeePct, currentMarketFeeBps, pmAmmAccrue, quoteAddLiquidity, quoteWithdrawLiquidity } from "@/lib/quote";
 import { ixAddLiquidity, ixGetLiquidity } from "@/lib/instructions";
-import { isFinalizedStatus, marketPhase, type MarketView, type UserPosition } from "@/lib/markets";
+import { accruedPendingOf, isFinalizedStatus, marketPhase, type MarketView, type UserPosition } from "@/lib/markets";
 import { useProgram } from "@/hooks/use-program";
 import { useNow } from "@/hooks/use-now";
 import { useWalletBalance } from "@/hooks/use-wallet-balance";
@@ -104,18 +104,11 @@ export function LpDesk({
   const effectiveReserveNo = accrued
     ? BigInt(Math.max(0, Math.floor(accrued.reserveNo)))
     : market.reserveNo;
-  const releasedYes =
-    market.reserveYes > effectiveReserveYes ? market.reserveYes - effectiveReserveYes : 0n;
-  const releasedNo =
-    market.reserveNo > effectiveReserveNo ? market.reserveNo - effectiveReserveNo : 0n;
-  const accruedPendingYes =
-    market.totalLpShares > 0n
-      ? position.pendingYes + (releasedYes * position.lpShares) / market.totalLpShares
-      : position.pendingYes;
-  const accruedPendingNo =
-    market.totalLpShares > 0n
-      ? position.pendingNo + (releasedNo * position.lpShares) / market.totalLpShares
-      : position.pendingNo;
+  const { pendingYes: accruedPendingYes, pendingNo: accruedPendingNo } = accruedPendingOf(
+    market,
+    position,
+    now
+  );
   const liveFeeBps = currentMarketFeeBps(market, now > 0 ? now : market.lastAccrualTs);
   const feeText = t("market.feeValue", {
     leg: (liveFeeBps / 100).toFixed(2),

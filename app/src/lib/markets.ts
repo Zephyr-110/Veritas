@@ -22,7 +22,7 @@ import {
 import { feedByState } from "./feeds";
 import { decodePrediction } from "./format";
 import { findLpPosition, findMarketPdas } from "./pdas";
-import { impliedYesPrice, pmAmmLeff, reserveAmount } from "./quote";
+import { impliedYesPrice, pmAmmAccrue, pmAmmLeff, reserveAmount } from "./quote";
 import { ataOf, getMultiple, tokenProgramOf, unpackAmount, unpackDecimals } from "./tokens";
 import type { FeedKey, MarketPdas, MarketStatusName, Side } from "./types";
 
@@ -148,6 +148,38 @@ export function pendingValueOf(
     return Number.isFinite(est) && est > 0 ? BigInt(Math.round(est)) : 0n;
   }
   return position.pendingYes < position.pendingNo ? position.pendingYes : position.pendingNo;
+}
+
+/**
+ * Live-accrual projection of an LP position's pending — the basis the LP desk
+ * shows: booked pending plus the position's pro-rata share of the reserves
+ * the time-release accrual has freed since the last on-chain booking.
+ * Non-open markets, markets without pm-AMM params, and empty pools return
+ * the booked pending unchanged.
+ */
+export function accruedPendingOf(
+  market: Pick<
+    MarketView,
+    "status" | "reserveYes" | "reserveNo" | "lZero" | "endTs" | "lastAccrualTs" | "totalLpShares"
+  >,
+  position: Pick<UserPosition, "pendingYes" | "pendingNo" | "lpShares">,
+  nowSec: number
+): { pendingYes: bigint; pendingNo: bigint } {
+  const booked = { pendingYes: position.pendingYes, pendingNo: position.pendingNo };
+  if (market.status !== "open" || !market.lZero || market.lZero <= 0n || market.totalLpShares <= 0n) {
+    return booked;
+  }
+  const accrued = pmAmmAccrue(market, nowSec > 0 ? nowSec : market.lastAccrualTs);
+  const effectiveReserveYes = BigInt(Math.max(0, Math.floor(accrued.reserveYes)));
+  const effectiveReserveNo = BigInt(Math.max(0, Math.floor(accrued.reserveNo)));
+  const releasedYes =
+    market.reserveYes > effectiveReserveYes ? market.reserveYes - effectiveReserveYes : 0n;
+  const releasedNo =
+    market.reserveNo > effectiveReserveNo ? market.reserveNo - effectiveReserveNo : 0n;
+  return {
+    pendingYes: position.pendingYes + (releasedYes * position.lpShares) / market.totalLpShares,
+    pendingNo: position.pendingNo + (releasedNo * position.lpShares) / market.totalLpShares,
+  };
 }
 
 export function marketPhase(

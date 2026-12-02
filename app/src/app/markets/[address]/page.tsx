@@ -11,7 +11,7 @@ import { localizeError } from "@/lib/errors";
 import { feedByState, formatFeedPrice, thresholdToHuman } from "@/lib/feeds";
 import { countdown, explorerAccount, formatCents, formatFixed, formatUnix, formatYesNo, marketIdHex, shorten } from "@/lib/format";
 import { COLLATERAL_SYMBOL, RESOLVE_WINDOW } from "@/lib/constants";
-import { claimableOf, isFinalizedStatus, marketPhase, pendingValueOf, type MarketView, type UserPosition } from "@/lib/markets";
+import { accruedPendingOf, claimableOf, isFinalizedStatus, marketPhase, pendingValueOf, type MarketView, type UserPosition } from "@/lib/markets";
 import { resolveBackTarget, type BackTarget } from "@/lib/nav-history";
 import { isQuoteStale } from "@/lib/chainlink";
 import { currentMarketFeeBps, pmAmmAccrue } from "@/lib/quote";
@@ -655,7 +655,7 @@ function MyPositionStrip({
   const lpPct = formatPoolSharePct(position.lpShares, market.totalLpShares);
   const pendingTotal = pendingValueOf(
     { status: market.status, winner: market.winner, yesPrice: liveYesPrice },
-    position
+    accruedPendingOf(market, position, now)
   );
 
   const renderSide = (side: "yes" | "no", shares: bigint, price: number) => {

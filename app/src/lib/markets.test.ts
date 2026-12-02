@@ -14,6 +14,7 @@ import { PublicKey, type AccountInfo, type Connection } from "@solana/web3.js";
 import type { Program } from "@coral-xyz/anchor";
 import type { PredictionMarket } from "@/idl/prediction_market";
 import {
+  accruedPendingOf,
   claimableOf,
   isVoidedStatus,
   isFinalizedStatus,
@@ -45,6 +46,7 @@ import {
   unpackAmount,
   unpackDecimals,
 } from "@/lib/tokens";
+import { pmAmmAccrue, pmAmmReservesFromPrice } from "@/lib/quote";
 
 describe("markets", () => {
   describe("isVoidedStatus / isFinalizedStatus", () => {
@@ -583,6 +585,60 @@ describe("pendingValueOf", () => {
     expect(pendingValueOf({ status: "windowBurn", winner: null }, pending)).toBe(50_030_000n);
     expect(pendingValueOf({ status: "staleBurn", winner: null }, pending)).toBe(50_030_000n);
     expect(pendingValueOf({ status: "staleBurn", winner: null }, { pendingYes: 3n, pendingNo: 3n })).toBe(2n);
+  });
+});
+
+describe("accruedPendingOf", () => {
+  // Same fixture shape as the pmAmmAccrue test in quote.test.ts: reserves
+  // priced at 0.6 under lEff 600_000, 3600s duration; at +2700s the accrued
+  // reserves have halved, so roughly half the reserves count as released.
+  const lZeroBits = 10_000n << 48n;
+  const reserves = pmAmmReservesFromPrice(0.6, 600_000);
+  const market = {
+    status: "open" as const,
+    reserveYes: BigInt(Math.round(reserves.yes)),
+    reserveNo: BigInt(Math.round(reserves.no)),
+    lZero: lZeroBits,
+    endTs: 1_003_600,
+    lastAccrualTs: 1_000_000,
+    totalLpShares: 1_000_000n,
+  };
+  const position = { pendingYes: 1_000_000n, pendingNo: 2_000_000n, lpShares: 250_000n };
+  const now = 1_002_700;
+
+  it("开盘市场把已释放应计按份额折算，叠加在已记账 pending 之上（与 LP 台同口径）", () => {
+    const accrued = pmAmmAccrue(market, now);
+    const releasedYes = market.reserveYes - BigInt(Math.floor(accrued.reserveYes));
+    const releasedNo = market.reserveNo - BigInt(Math.floor(accrued.reserveNo));
+    expect(releasedYes).toBeGreaterThan(0n);
+    expect(releasedNo).toBeGreaterThan(0n);
+    const projected = accruedPendingOf(market, position, now);
+    expect(projected.pendingYes).toBe(
+      position.pendingYes + (releasedYes * position.lpShares) / market.totalLpShares
+    );
+    expect(projected.pendingNo).toBe(
+      position.pendingNo + (releasedNo * position.lpShares) / market.totalLpShares
+    );
+    expect(projected.pendingYes).toBeGreaterThan(position.pendingYes);
+    expect(projected.pendingNo).toBeGreaterThan(position.pendingNo);
+  });
+
+  it("唯一 LP 拿满全部已释放应计", () => {
+    const accrued = pmAmmAccrue(market, now);
+    const projected = accruedPendingOf(market, { ...position, lpShares: market.totalLpShares }, now);
+    expect(projected.pendingYes).toBe(
+      position.pendingYes + (market.reserveYes - BigInt(Math.floor(accrued.reserveYes)))
+    );
+    expect(projected.pendingNo).toBe(
+      position.pendingNo + (market.reserveNo - BigInt(Math.floor(accrued.reserveNo)))
+    );
+  });
+
+  it("非开盘 / 无 pm-AMM 参数 / 空池时原样返回已记账 pending", () => {
+    const booked = { pendingYes: position.pendingYes, pendingNo: position.pendingNo };
+    expect(accruedPendingOf({ ...market, status: "resolved" }, position, now)).toEqual(booked);
+    expect(accruedPendingOf({ ...market, lZero: undefined }, position, now)).toEqual(booked);
+    expect(accruedPendingOf({ ...market, totalLpShares: 0n }, position, now)).toEqual(booked);
   });
 });
 
