@@ -177,10 +177,10 @@ pub fn add_liquidity(ctx: Context<AddLiquidity>, collateral_amount: u64) -> Resu
     msg!("LP received {:?} No", collateral_amount);
 
     // ===================== Adding Tokens to a Pool =====================
-    let reserve_yes = market.reserve_yes_fixed(); // Yes Token 当前在工作数量
-    let reserve_no = market.reserve_no_fixed(); // No Token 当前在工作数量
-    let add_collateral = I80F48::from_num(collateral_amount); // 增加的抵押物数量
-    let total_lp_shares = market.total_lp_shares_fixed(); // lp 总量
+    let reserve_yes = market.reserve_yes_fixed(); // current working reserve of Yes tokens
+    let reserve_no = market.reserve_no_fixed(); // current working reserve of No tokens
+    let add_collateral = I80F48::from_num(collateral_amount); // collateral amount being added
+    let total_lp_shares = market.total_lp_shares_fixed(); // total LP shares
     require!(total_lp_shares > I80F48::ZERO, ErrorCode::InvalidLiquidity);
 
     // 1. Calculate the transfer amount first.
@@ -190,13 +190,13 @@ pub fn add_liquidity(ctx: Context<AddLiquidity>, collateral_amount: u64) -> Resu
         let yes_temp = reserve_yes.checked_mul(add_collateral).ok_or(ErrorCode::MathOverflow)?;
         let quotient = yes_temp.checked_div(reserve_no).ok_or(ErrorCode::MathOverflow)?;
         quotient.checked_ceil().ok_or(ErrorCode::MathOverflow)?.to_num()
-    }; // yes 应该入池数量
+    }; // Yes token amount to deposit into the pool
     let no_input_amount = if market.reserve_yes < market.reserve_no {
         collateral_amount} else {
         let no_temp = reserve_no.checked_mul(add_collateral).ok_or(ErrorCode::MathOverflow)?;
         let quotient = no_temp.checked_div(reserve_yes).ok_or(ErrorCode::MathOverflow)?;
         quotient.checked_ceil().ok_or(ErrorCode::MathOverflow)?.to_num()
-    }; // No 应该入池数量
+    }; // No token amount to deposit into the pool
     require!(yes_input_amount > 0 && no_input_amount > 0, ErrorCode::InvalidAmount);
 
     // 2. Officially added to the pool
@@ -223,19 +223,19 @@ pub fn add_liquidity(ctx: Context<AddLiquidity>, collateral_amount: u64) -> Resu
     msg!("LP deposit---------");
     msg!("LP added Yes {:?} and No {:?} to the pools", yes_input_amount, no_input_amount);
 
-    // ===================== 计算 share =====================
+    // ===================== Calculate LP shares =====================
     let max_reserve = if reserve_yes > reserve_no {reserve_yes} else { reserve_no };
     let add_shares = total_lp_shares
         .checked_mul(I80F48::from_num(collateral_amount)).ok_or(ErrorCode::MathOverflow)?
-        .checked_div(max_reserve).ok_or(ErrorCode::MathOverflow)?; // 增加的份额
+        .checked_div(max_reserve).ok_or(ErrorCode::MathOverflow)?; // additional LP shares
     require!(add_shares > I80F48::ZERO, ErrorCode::ZeroLp);
 
-    // ===================== 更新数据 =====================
+    // ===================== Update state =====================
 
     let new_l_zero = market.l_zero_fixed()
         .checked_add(market.l_zero_fixed()
             .checked_mul(I80F48::from_num(collateral_amount)).ok_or(ErrorCode::MathOverflow)?
-            .checked_div(max_reserve).ok_or(ErrorCode::MathOverflow)?).ok_or(ErrorCode::MathOverflow)?; // 新的l0
+            .checked_div(max_reserve).ok_or(ErrorCode::MathOverflow)?).ok_or(ErrorCode::MathOverflow)?; // updated L_0
     let new_reserve_yes_fixed = reserve_yes
         .checked_add(reserve_yes
             .checked_mul(I80F48::from_num(collateral_amount)).ok_or(ErrorCode::MathOverflow)?
@@ -244,7 +244,7 @@ pub fn add_liquidity(ctx: Context<AddLiquidity>, collateral_amount: u64) -> Resu
         .checked_add(reserve_no
             .checked_mul(I80F48::from_num(collateral_amount)).ok_or(ErrorCode::MathOverflow)?
             .checked_div(max_reserve).ok_or(ErrorCode::MathOverflow)?).ok_or(ErrorCode::MathOverflow)?;
-    let new_total_shares = total_lp_shares.checked_add(add_shares).ok_or(ErrorCode::MathOverflow)?; // 新的总 Lp数量
+    let new_total_shares = total_lp_shares.checked_add(add_shares).ok_or(ErrorCode::MathOverflow)?; // updated total LP shares
     let cum_yes = market.cum_yes_per_share_fixed();
     let cum_no = market.cum_no_per_share_fixed();
 

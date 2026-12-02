@@ -174,12 +174,12 @@ pub fn user_bet_on(ctx: Context<UserBetOn>, param: UserBetOnParams, ) -> Result<
     // ======================== swap into the token the user wants ========================
 
     let swap_in_amount = param.collateral_amount;
-    // 入腿手续费
+    // Input-leg fee
     let fee_bps = market.current_fee_bps(ctx.accounts.clock.unix_timestamp)?;
     let in_service_fee = I80F48::from_num(swap_in_amount)
         .checked_mul(I80F48::from_num(fee_bps)).ok_or(ErrorCode::MathOverflow)?
         .checked_div(I80F48::from_num(10_000)).ok_or(ErrorCode::MathOverflow)?;
-    // 用户的真实属于自己的入池
+    // Net input amount entering the AMM pool after fee
     let net_in = I80F48::from_num(swap_in_amount)
         .checked_sub(in_service_fee).ok_or(ErrorCode::MathOverflow)?;
 
@@ -202,7 +202,7 @@ pub fn user_bet_on(ctx: Context<UserBetOn>, param: UserBetOnParams, ) -> Result<
         );
         transfer_checked(no_input_context, param.collateral_amount, decimals)?;
         // 2. Yes to the user
-        // ① 组装上下文
+        // (1) Build CPI transfer context
         let yes_input_account = TransferChecked {
             from: ctx.accounts.yes_pool.to_account_info(),
             mint: ctx.accounts.yes_mint.to_account_info(),
@@ -214,7 +214,7 @@ pub fn user_bet_on(ctx: Context<UserBetOn>, param: UserBetOnParams, ) -> Result<
             yes_input_account,
             market_seeds,
         );
-        // ② 计算 result
+        // (2) Compute swap output
         let result = compute_swap_output(
             market.reserve_yes_fixed(),
             market.reserve_no_fixed(),
@@ -223,31 +223,31 @@ pub fn user_bet_on(ctx: Context<UserBetOn>, param: UserBetOnParams, ) -> Result<
             SwapSide::No,
             SwapSide::Yes,
         )?;
-        // ③ 计算手续费
+        // (3) Calculate output-leg fee
         let out_service_fee = result.output
             .checked_mul(I80F48::from_num(fee_bps)).ok_or(ErrorCode::MathOverflow)?
             .checked_div(I80F48::from_num(10_000)).ok_or(ErrorCode::MathOverflow)?;
-        // ④ 计算要换的 Token 的数量
+        // (4) Calculate net output token amount
         let return_amount = result.output
             .checked_sub(out_service_fee).ok_or(ErrorCode::MathOverflow)?
             .to_num::<u64>();
 
-        // ⑤ 鉴权加转账
+        // (5) Check slippage and transfer output tokens
         require!(return_amount > 0 && return_amount >= param.min_out, ErrorCode::SlippageExceeded);
         transfer_checked(yes_input_context, return_amount, decimals)?;
 
-        // ⑥ 计算每份份额因服务费增加了多少
+        // (6) Calculate fee accrual per LP share
         let total_shares = market.total_lp_shares_fixed();
         let fee_in_per_share = in_service_fee
             .checked_div(total_shares).ok_or(ErrorCode::MathOverflow)?;
         let fee_out_per_share = out_service_fee
             .checked_div(total_shares).ok_or(ErrorCode::MathOverflow)?;
 
-        // ⑦ 计算出要增加的累计
+        // (7) Compute updated cumulative fee accumulators
         let new_cum_yes_per_share = market.cum_yes_per_share_fixed().checked_add(fee_out_per_share).ok_or(ErrorCode::MathOverflow)?;
         let new_cum_no_per_share = market.cum_no_per_share_fixed().checked_add(fee_in_per_share).ok_or(ErrorCode::MathOverflow)?;
 
-        // ⑧ 落库
+        // (8) Persist updated market state
         market.set_cum_yes_per_share_fixed(new_cum_yes_per_share);
         market.set_cum_no_per_share_fixed(new_cum_no_per_share);
         market.set_reserve_yes_fixed(result.x_new);
@@ -271,7 +271,7 @@ pub fn user_bet_on(ctx: Context<UserBetOn>, param: UserBetOnParams, ) -> Result<
         );
         transfer_checked(yes_input_context, param.collateral_amount, decimals)?;
         // 2. No to the user
-        // ① 先拼装上下文
+        // (1) Build CPI transfer context
         let no_input_account = TransferChecked {
             from: ctx.accounts.no_pool.to_account_info(),
             mint: ctx.accounts.no_mint.to_account_info(),
@@ -283,7 +283,7 @@ pub fn user_bet_on(ctx: Context<UserBetOn>, param: UserBetOnParams, ) -> Result<
             no_input_account,
             market_seeds,
         );
-        // ② 计算 result
+        // (2) Compute swap output
         let result = compute_swap_output(
             market.reserve_yes_fixed(),
             market.reserve_no_fixed(),
@@ -292,31 +292,31 @@ pub fn user_bet_on(ctx: Context<UserBetOn>, param: UserBetOnParams, ) -> Result<
             SwapSide::Yes,
             SwapSide::No,
         )?;
-        // ③ 计算手续费
+        // (3) Calculate output-leg fee
         let out_service_fee = result.output
             .checked_mul(I80F48::from_num(fee_bps)).ok_or(ErrorCode::MathOverflow)?
             .checked_div(I80F48::from_num(10_000)).ok_or(ErrorCode::MathOverflow)?;
-        // ④ 计算要换的 Token 的数量
+        // (4) Calculate net output token amount
         let return_amount = result.output
             .checked_sub(out_service_fee).ok_or(ErrorCode::MathOverflow)?
             .to_num::<u64>();
 
-        // ⑤ 鉴权加转账
+        // (5) Check slippage and transfer output tokens
         require!(return_amount > 0 && return_amount >= param.min_out, ErrorCode::SlippageExceeded);
         transfer_checked(no_input_context, return_amount, decimals)?;
 
-        // ⑥ 计算每份份额因服务费增加了多少
+        // (6) Calculate fee accrual per LP share
         let total_shares = market.total_lp_shares_fixed();
         let fee_in_per_share = in_service_fee
             .checked_div(total_shares).ok_or(ErrorCode::MathOverflow)?;
         let fee_out_per_share = out_service_fee
             .checked_div(total_shares).ok_or(ErrorCode::MathOverflow)?;
 
-        // ⑦ 计算出要增加的累计
+        // (7) Compute updated cumulative fee accumulators
         let new_cum_yes_per_share = market.cum_yes_per_share_fixed().checked_add(fee_in_per_share).ok_or(ErrorCode::MathOverflow)?;
         let new_cum_no_per_share = market.cum_no_per_share_fixed().checked_add(fee_out_per_share).ok_or(ErrorCode::MathOverflow)?;
 
-        // ⑧ 落库
+        // (8) Persist updated market state
         market.set_cum_yes_per_share_fixed(new_cum_yes_per_share);
         market.set_cum_no_per_share_fixed(new_cum_no_per_share);
         market.set_reserve_yes_fixed(result.x_new);

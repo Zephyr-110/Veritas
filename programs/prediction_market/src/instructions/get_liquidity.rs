@@ -102,7 +102,7 @@ pub fn get_liquidity(ctx: Context<GetLiquidity>, lp_share: u64) -> Result<()> {
     apply_accrual(market, &accrual);
 
     let position = &mut ctx.accounts.lp_position;
-    // 保存快照
+    // Snapshot current LP shares before update
     let old_shares = position.shares_fixed();
     require!(old_shares > 0, ErrorCode::ZeroLp);
     let lp_shares_fixed = I80F48::from_num(lp_share);
@@ -113,9 +113,9 @@ pub fn get_liquidity(ctx: Context<GetLiquidity>, lp_share: u64) -> Result<()> {
     };
     require!(shares_in <= position.shares_fixed(), ErrorCode::InsufficientBalance);
 
-    // ======================== 计算撤资数量 ========================
+    // ======================== Calculate withdrawal amounts ========================
 
-    // 1. 计算已释放 Token
+    // 1. Calculate accrued (released) tokens
     let (pending_yes, pending_no) = compute_lp_pending(
         position.shares_fixed(),
         position.checkpoint_yes_fixed(),
@@ -130,7 +130,7 @@ pub fn get_liquidity(ctx: Context<GetLiquidity>, lp_share: u64) -> Result<()> {
         .checked_mul(shares_in).ok_or(ErrorCode::MathOverflow)?
         .checked_div(old_shares).ok_or(ErrorCode::MathOverflow)?;
 
-    // 2. 计算Working Token
+    // 2. Calculate working pool tokens
     let reserve_yes = market.reserve_yes_fixed();
     let reserve_no = market.reserve_no_fixed();
 
@@ -144,12 +144,12 @@ pub fn get_liquidity(ctx: Context<GetLiquidity>, lp_share: u64) -> Result<()> {
         .checked_mul(shares_in).ok_or(ErrorCode::MathOverflow)?
         .checked_div(total).ok_or(ErrorCode::MathOverflow)?;
 
-    // 3. 计算本次交易要撤掉的 Token 数量
+    // 3. Calculate total tokens to withdraw in this transaction
     let yes_amount = (current_pending_yes + current_working_yes).to_num::<u64>();
     let no_amount = (current_pending_no + current_working_no).to_num::<u64>();
     require!(yes_amount > 0 || no_amount > 0, ErrorCode::InvalidAmount);
 
-    // 4. 计算新数据
+    // 4. Calculate updated pool and position state
     let new_l_zero = market.l_zero_fixed()
         .checked_mul(total
             .checked_sub(shares_in).ok_or(ErrorCode::MathOverflow)?).ok_or(ErrorCode::MathOverflow)?
@@ -167,7 +167,7 @@ pub fn get_liquidity(ctx: Context<GetLiquidity>, lp_share: u64) -> Result<()> {
             .checked_sub(shares_in).ok_or(ErrorCode::MathOverflow)?).ok_or(ErrorCode::MathOverflow)?
         .checked_div(total).ok_or(ErrorCode::MathOverflow)?;
 
-    // 5. 落库
+    // 5. Persist updated state
 
     market.set_l_zero_fixed(new_l_zero);
     market.set_reserve_yes_fixed(new_reserve_yes);
