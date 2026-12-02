@@ -7,6 +7,7 @@ import { markTxRefresh } from "@/hooks/use-markets";
 const navMock = vi.hoisted(() => ({
   pathname: "/markets",
   lastWallets: [] as unknown[],
+  lastOnError: null as ((err: { name?: string; message?: string }) => void) | null,
 }));
 
 vi.mock("next/navigation", () => ({
@@ -15,8 +16,17 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("@solana/wallet-adapter-react", () => ({
   ConnectionProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
-  WalletProvider: ({ children, wallets }: { children: ReactNode; wallets: unknown[] }) => {
+  WalletProvider: ({
+    children,
+    wallets,
+    onError,
+  }: {
+    children: ReactNode;
+    wallets: unknown[];
+    onError?: (err: { name?: string; message?: string }) => void;
+  }) => {
     navMock.lastWallets = wallets;
+    navMock.lastOnError = onError ?? null;
     return <>{children}</>;
   },
   useConnection: () => ({ connection: { rpcEndpoint: "https://api.devnet.solana.com" } }),
@@ -28,13 +38,16 @@ vi.mock("@solana/wallet-adapter-react-ui", () => ({
 }));
 
 import { STORAGE_KEY } from "@/lib/constants";
+import { setLocale } from "@/i18n/store";
 const { Providers, LEGACY_DEFAULT_RPC, loadSettings, useRefresh, useToasts, MAX_ERR_TOAST_MS } =
   await import("@/components/providers");
 
 afterEach(() => {
   cleanup();
+  setLocale("en");
   navMock.pathname = "/markets";
   navMock.lastWallets = [];
+  navMock.lastOnError = null;
   vi.restoreAllMocks();
 });
 
@@ -335,6 +348,64 @@ describe("ToastViewport and desktop wallet isolation", () => {
         configurable: true,
         value: origMatchMedia,
       });
+    }
+  });
+
+  it("renders wallet errors strictly in the active language without mixing Chinese titles and raw English messages", async () => {
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    window.localStorage.setItem("veritas.locale", "zh");
+    setLocale("zh");
+
+    try {
+      render(
+        <Providers initialIsMobile={false}>
+          <div>Wallet error locale test</div>
+        </Providers>
+      );
+
+      expect(navMock.lastOnError).not.toBeNull();
+
+      // 1. Known MWA error -> pure Chinese title + pure Chinese detail
+      await act(async () => {
+        navMock.lastOnError?.({
+          name: "WalletConnectionError",
+          message: "The wallet session closed before a response was received.",
+        });
+      });
+      let alerts = screen.getAllByRole("alert");
+      expect(alerts[0]).toHaveTextContent("钱包错误。请重连后重试。");
+      expect(alerts[0]).toHaveTextContent("与钱包的连接已中断，请重新发起连接或签名。");
+      expect(alerts[0]).not.toHaveTextContent("wallet session closed");
+
+      // 2. Unrecognized raw English adapter error -> pure Chinese title ONLY, never leaks raw English
+      await act(async () => {
+        navMock.lastOnError?.({
+          name: "WalletConnectionError",
+          message: "Some internal English adapter failure 0x99",
+        });
+      });
+      alerts = screen.getAllByRole("alert");
+      expect(alerts[1]).toHaveTextContent("钱包错误。请重连后重试。");
+      expect(alerts[1]).not.toHaveTextContent("Some internal English adapter failure");
+      expect(consoleSpy).toHaveBeenCalled();
+
+      // 3. Switch to English -> pure English title + pure English detail (no Chinese)
+      await act(async () => {
+        setLocale("en");
+      });
+      await act(async () => {
+        navMock.lastOnError?.({
+          name: "WalletConnectionError",
+          message: "authorization request declined",
+        });
+      });
+      alerts = screen.getAllByRole("alert");
+      const enAlert = alerts[alerts.length - 1];
+      expect(enAlert).toHaveTextContent("Wallet error. Reconnect and retry.");
+      expect(enAlert).toHaveTextContent("Wallet authorization was declined.");
+      expect(enAlert.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    } finally {
+      window.localStorage.removeItem("veritas.locale");
     }
   });
 });

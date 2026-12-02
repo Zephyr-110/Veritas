@@ -38,6 +38,9 @@ describe("errors", () => {
       expect(parseTxError({ message: "Wallet connection cancelled by user" })).toBe(
         "errors.walletCancelled"
       );
+      expect(parseTxError({ message: "authorization request declined" })).toBe(
+        "errors.walletAuthRejected"
+      );
       expect(parseTxError({ message: "Local Network Access permission denied" })).toBe(
         "errors.walletLoopbackBlocked"
       );
@@ -48,9 +51,19 @@ describe("errors", () => {
       ).toBe("errors.walletSessionTimeout");
       expect(
         parseTxError({
+          message: "The wallet session closed before a response was received.",
+        })
+      ).toBe("errors.walletSessionClosed");
+      expect(
+        parseTxError({
           message: "Found no installed wallet that supports the mobile wallet protocol.",
         })
       ).toBe("errors.walletNotFound");
+      expect(
+        parseTxError({
+          message: "The mobile wallet adapter protocol must be used in a secure context (`https`).",
+        })
+      ).toBe("errors.walletUnsupported");
       expect(parseTxError({ message: "ECONNREFUSED" })).toBe("errors.rpc");
       expect(parseTxError({ message: "429 rate limit" })).toBe("errors.rpcRate");
     });

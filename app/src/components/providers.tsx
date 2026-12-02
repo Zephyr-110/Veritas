@@ -32,7 +32,7 @@ import { parsePubkey } from "@/lib/program";
 import { isMarketDetailPathname } from "@/lib/viewport";
 import type { AppSettings, ClusterName, ToastItem, ToastKind } from "@/lib/types";
 import { LocaleProvider, useT } from "@/i18n/provider";
-import { localizeError, parseTxError } from "@/lib/errors";
+import { logTxErrorOnce, parseTxError } from "@/lib/errors";
 import { hasKey } from "@/i18n/store";
 import { markTxRefresh } from "@/hooks/use-markets";
 import { GuestSessionProvider } from "./guest-session";
@@ -271,10 +271,13 @@ function SettingsInner({ children }: { children: ReactNode }) {
     [clearToastTimer]
   );
 
-  const resolveDetail = useCallback((detail?: string) => {
-    if (!detail) return undefined;
-    return hasKey(detail) ? localizeError(detail) : detail;
-  }, []);
+  const resolveDetail = useCallback(
+    (detail?: string) => {
+      if (!detail) return undefined;
+      return hasKey(detail) ? t(detail) : detail;
+    },
+    [t]
+  );
 
   const push = useCallback(
     (
@@ -412,8 +415,9 @@ function SettingsInner({ children }: { children: ReactNode }) {
       if (/WalletNotSelected|WalletNotReady|WalletLoad|WalletSignTransaction|WalletSendTransaction/i.test(tag)) {
         return;
       }
+      logTxErrorOnce("wallet.adapter", err);
       const key = parseTxError(err);
-      const detail = key === "errors.txFailed" ? err.message || undefined : key;
+      const detail = key === "errors.txFailed" ? undefined : key;
       push("err", t("errors.wallet"), detail);
     },
     [push, t]

@@ -400,7 +400,7 @@ describe("Independent mobile layout & shell", () => {
     expect(screen.getByTestId("mobile-trade-sheet")).toBeInTheDocument();
   });
 
-  it("hides mobile topbar brand wordmark during intro flight until handoff at 2040ms", () => {
+  it("hides mobile topbar brand wordmark during intro flight until handoff at 2040ms and keeps intro curtain above topbar border", () => {
     const mobileCss = readFileSync(path.resolve(process.cwd(), "src/app/mobile.css"), "utf8");
     expect(mobileCss).toContain("html.intro-wait .m-topbar .header-brand .brand-word");
     expect(mobileCss).toMatch(
@@ -408,6 +408,20 @@ describe("Independent mobile layout & shell", () => {
     );
     expect(mobileCss).toMatch(
       /html\.intro-full \.m-topbar \.header-brand svg\s*\{[^}]*1920ms backwards/
+    );
+
+    // Regression guard: mobile-home-page root must NOT carry `fade-in` (opacity animation
+    // creates a stacking context that traps `.intro-curtain` (z:55) below `.m-topbar` (z:40),
+    // exposing the topbar bottom border line above the opening "Veritas" wordmark).
+    const mobileHomeSrc = readFileSync(
+      path.resolve(process.cwd(), "src/components/mobile/mobile-home.tsx"),
+      "utf8"
+    );
+    expect(mobileHomeSrc).toMatch(
+      /className="relative stack-6"\s+data-testid="mobile-home-page"/
+    );
+    expect(mobileHomeSrc).not.toMatch(
+      /className="[^"]*fade-in[^"]*"\s+data-testid="mobile-home-page"/
     );
   });
 

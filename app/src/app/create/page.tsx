@@ -17,7 +17,7 @@ import { FEEDS, feedByKey, formatFeedPrice, humanToThreshold } from "@/lib/feeds
 import { findMarketPdas } from "@/lib/pdas";
 import { ataOf, fetchMintMeta, unpackAmount } from "@/lib/tokens";
 import { ixCreateMarket } from "@/lib/instructions";
-import { localizeError } from "@/lib/errors";
+import { parseTxError } from "@/lib/errors";
 import { useFeeds } from "@/hooks/use-feeds";
 import { useNow } from "@/hooks/use-now";
 import { useProgram } from "@/hooks/use-program";
@@ -322,7 +322,7 @@ function DesktopCreatePage() {
       );
       if (sig) router.push("/markets/" + pdas.market.toBase58());
     } catch (err) {
-      push("err", t("create.createFailed"), localizeError(err instanceof Error ? err.message : "errors.txFailed"));
+      push("err", t("create.createFailed"), parseTxError(err));
     }
   };
 

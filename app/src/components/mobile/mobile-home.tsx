@@ -88,7 +88,7 @@ export function MobileHomePage() {
   const feesTail = tPair("home.howFeesTail", undefined, locale);
 
   return (
-    <div ref={rootRef} className="stack-6 fade-in" data-testid="mobile-home-page">
+    <div ref={rootRef} className="relative stack-6" data-testid="mobile-home-page">
       <HomeIntroStage />
 
       {/* Hero section — punchy above-the-fold for mobile */}

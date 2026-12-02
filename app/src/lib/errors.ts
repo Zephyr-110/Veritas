@@ -123,14 +123,23 @@ export function parseTxError(err: unknown): string {
   if (/Wallet connection cancelled|Connection cancelled|ERROR_ASSOCIATION_CANCELLED/i.test(text)) {
     return "errors.walletCancelled";
   }
+  if (/authorization request declined|authorization failed|ERROR_AUTHORIZATION_FAILED|CancellationException/i.test(text)) {
+    return "errors.walletAuthRejected";
+  }
   if (/Local Network Access permission|ERROR_LOOPBACK_ACCESS_BLOCKED/i.test(text)) {
     return "errors.walletLoopbackBlocked";
   }
   if (/Failed to connect to the wallet websocket|Timed out waiting for the wallet to connect|ERROR_SESSION_TIMEOUT/i.test(text)) {
     return "errors.walletSessionTimeout";
   }
+  if (/wallet session (?:closed|dropped|was closed|encountered a transport error|ended)|ERROR_SESSION_CLOSED/i.test(text)) {
+    return "errors.walletSessionClosed";
+  }
   if (/Found no installed wallet|ERROR_WALLET_NOT_FOUND/i.test(text)) {
     return "errors.walletNotFound";
+  }
+  if (/incompatible with mobile wallet adapter|secure context|ERROR_BROWSER_NOT_SUPPORTED|ERROR_SECURE_CONTEXT_REQUIRED/i.test(text)) {
+    return "errors.walletUnsupported";
   }
   if (/User rejected|rejected the request/i.test(text)) return "errors.rejected";
   if (/401|403|api[- ]?key|forbidden|unauthorized/i.test(text)) return "errors.rpcAuth";
