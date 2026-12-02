@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import type { ReactNode } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -366,5 +368,16 @@ describe("Independent mobile layout & shell", () => {
 
     await user.click(screen.getByTestId("mobile-buy-no-cta"));
     expect(screen.getByTestId("mobile-trade-sheet")).toBeInTheDocument();
+  });
+
+  it("hides mobile topbar brand wordmark during intro flight until handoff at 2040ms", () => {
+    const mobileCss = readFileSync(path.resolve(process.cwd(), "src/app/mobile.css"), "utf8");
+    expect(mobileCss).toContain("html.intro-wait .m-topbar .header-brand .brand-word");
+    expect(mobileCss).toMatch(
+      /html\.intro-full \.m-topbar \.header-brand \.brand-word\s*\{[^}]*2040ms backwards/
+    );
+    expect(mobileCss).toMatch(
+      /html\.intro-full \.m-topbar \.header-brand svg\s*\{[^}]*1920ms backwards/
+    );
   });
 });

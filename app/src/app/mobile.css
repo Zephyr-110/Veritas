@@ -165,9 +165,39 @@ html[lang="zh-CN"] .m-hero-title:not(:has([lang])) {
   height: 20px;
 }
 
+/* Sync mobile topbar brand handoff with the 1000-2100ms homepage intro wordmark FLIP flight.
+   Desktop rules in globals.css scope `.brand-word` fade-in to `@media (min-width: 640px)`,
+   so on mobile (< 640px) the mobile topbar wordmark must explicitly stay hidden until arrival. */
+html.intro-wait .m-topbar .header-brand .brand-word,
+html.intro-wait .m-topbar .header-brand svg {
+  opacity: 0;
+}
+html.intro-full .m-topbar .header-brand svg {
+  animation: intro-opacity-in 240ms cubic-bezier(0.22, 1, 0.36, 1) 1920ms backwards;
+  will-change: opacity;
+}
+html.intro-full .m-topbar .header-brand .brand-word {
+  animation: intro-opacity-in 100ms cubic-bezier(0, 0, 1, 1) 2040ms backwards;
+  will-change: opacity;
+}
+html.intro-full .m-bottom-nav {
+  animation: intro-opacity-in 320ms cubic-bezier(0.22, 1, 0.36, 1) 1400ms backwards;
+  will-change: opacity;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .m-sheet-backdrop,
   .m-sheet-panel {
     animation: none;
+  }
+  html.intro-wait .m-topbar .header-brand .brand-word,
+  html.intro-wait .m-topbar .header-brand svg,
+  html.intro-full .m-topbar .header-brand svg,
+  html.intro-full .m-topbar .header-brand .brand-word,
+  html.intro-full .m-bottom-nav {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+    will-change: auto !important;
   }
 }

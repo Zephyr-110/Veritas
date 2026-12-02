@@ -966,7 +966,7 @@ export function MobileShell({ children }: { children: ReactNode }) {
             className="header-brand flex shrink-0 items-center gap-2 text-[var(--ink-strong)]"
           >
             <PulseAreaMark size={22} />
-            <span className="brand-word font-display text-[17px] font-semibold leading-none">
+            <span className="brand-word font-display text-lg font-semibold">
               {t("brand.name")}
             </span>
           </Link>
