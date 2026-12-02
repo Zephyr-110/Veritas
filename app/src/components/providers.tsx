@@ -26,8 +26,10 @@ import {
   STORAGE_KEY,
 } from "@/lib/constants";
 import { recordNavigation } from "@/lib/nav-history";
+import { createAndroidWallets } from "@/lib/mwa";
 import { consumeIntro } from "@/lib/intro";
 import { parsePubkey } from "@/lib/program";
+import { isMarketDetailPathname } from "@/lib/viewport";
 import type { AppSettings, ClusterName, ToastItem, ToastKind } from "@/lib/types";
 import { LocaleProvider, useT } from "@/i18n/provider";
 import { localizeError, parseTxError } from "@/lib/errors";
@@ -399,7 +401,10 @@ function SettingsInner({ children }: { children: ReactNode }) {
       refreshTimersRef.current.push(id);
     }
   }, [queryClient]);
-  const wallets = useMemo(() => [], []);
+  const wallets = useMemo(
+    () => createAndroidWallets(settings.cluster),
+    [settings.cluster]
+  );
 
   const onWalletError = useCallback(
     (err: { name?: string; message?: string }) => {
@@ -448,11 +453,14 @@ function ToastViewport({
   dismiss: (id: number) => void;
 }) {
   const isMobile = useIsMobile();
+  const pathname = usePathname();
+  const isDetail = isMobile && isMarketDetailPathname(pathname);
   return (
     <div
+      data-testid={isMobile ? "mobile-toast-viewport" : "desktop-toast-viewport"}
       className={
         isMobile
-          ? "m-toast-viewport pointer-events-none fixed z-[80] flex flex-col gap-2"
+          ? `m-toast-viewport${isDetail ? " m-toast-detail" : ""} pointer-events-none fixed z-[80] flex flex-col gap-2`
           : "pointer-events-none fixed bottom-5 right-5 z-[80] flex w-[min(92vw,360px)] flex-col gap-2"
       }
     >

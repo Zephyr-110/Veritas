@@ -62,7 +62,7 @@ import {
   cx,
 } from "@/components/ui";
 import { useGuestSession } from "@/components/guest-session";
-import { useSettings } from "@/components/providers";
+import { useSettings, useToasts } from "@/components/providers";
 import { useLocale, useT } from "@/i18n/provider";
 import { MobileSheet } from "./mobile-sheet";
 
@@ -727,8 +727,33 @@ export function MobileMarketDetailPage() {
   const [detailTab, setDetailTab] = useState<DetailTab>("overview");
   const [sheet, setSheet] = useState<ActiveSheet>(null);
   const deepLinkHandled = useRef("");
+  const { toasts = [] } = useToasts();
+  const seenOkToastIdsRef = useRef<Set<number> | null>(null);
 
   const marketKey = market?.address.toBase58() ?? "";
+
+  useEffect(() => {
+    if (seenOkToastIdsRef.current === null) {
+      seenOkToastIdsRef.current = new Set(
+        toasts.filter((item) => item.kind === "ok").map((item) => item.id)
+      );
+      return;
+    }
+    const seen = seenOkToastIdsRef.current;
+    let confirmedForMarket = false;
+    for (const item of toasts) {
+      if (item.kind !== "ok") continue;
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        if (marketKey && item.marketAddress === marketKey) {
+          confirmedForMarket = true;
+        }
+      }
+    }
+    if (confirmedForMarket) {
+      setSheet((current) => (current ? null : current));
+    }
+  }, [toasts, marketKey]);
 
   useEffect(() => {
     if (!market || deepLinkHandled.current === marketKey) return;

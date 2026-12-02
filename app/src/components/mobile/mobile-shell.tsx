@@ -62,7 +62,8 @@ function clusterKey(
 
 function MobileWalletSheet() {
   const [isOpen, setOpen] = useWalletModalState();
-  const { publicKey, connected, wallets, select, disconnect } = useWallet();
+  const { publicKey, connected, connecting, wallet, wallets, select, connect, disconnect } =
+    useWallet();
   const { settings } = useSettings();
   const { isReal, isSandbox, hasSavedKey, entering, locked, lastError, clearError, enterSandbox } =
     useGuestSession();
@@ -201,8 +202,14 @@ function MobileWalletSheet() {
                     type="button"
                     disabled={locked}
                     onClick={() => {
-                      select(w.adapter.name);
                       setOpen(false);
+                      if (wallet?.adapter.name === w.adapter.name) {
+                        if (!connected && !connecting) {
+                          void connect().catch(() => {});
+                        }
+                        return;
+                      }
+                      select(w.adapter.name);
                     }}
                     className="flex h-12 w-full items-center justify-between border border-[var(--card-line)] bg-[var(--seg-bg)] px-4 text-sm font-medium text-white transition-colors active:bg-[var(--seg-thumb)] disabled:cursor-not-allowed disabled:opacity-50"
                   >

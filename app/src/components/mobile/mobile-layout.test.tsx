@@ -4,6 +4,7 @@ import path from "node:path";
 import type { ReactNode } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PublicKey } from "@solana/web3.js";
 import { LocaleProvider } from "@/i18n/provider";
 import { ViewportProvider } from "@/components/viewport";
@@ -12,6 +13,7 @@ import { openFaucetMenu, openWalletModal } from "@/components/ui";
 import { FEEDS } from "@/lib/feeds";
 import { emptyQuotes } from "@/lib/chainlink";
 import type { MarketView, UserPosition } from "@/lib/markets";
+import type { ToastItem } from "@/lib/types";
 import { MobileMarketDetailPage } from "@/components/mobile/mobile-market-detail";
 
 const navState = vi.hoisted(() => ({
@@ -22,8 +24,25 @@ const navState = vi.hoisted(() => ({
 const NOW = 1_767_225_600;
 const MARKET_KEY = new PublicKey(Buffer.alloc(32, 41));
 
+const emptyPosition: UserPosition = {
+  yes: 0n,
+  no: 0n,
+  lpShares: 0n,
+  pendingYes: 0n,
+  pendingNo: 0n,
+  collateral: 0n,
+};
+
 const marketState = vi.hoisted(() => ({
   market: null as MarketView | null,
+  position: {
+    yes: 0n,
+    no: 0n,
+    lpShares: 0n,
+    pendingYes: 0n,
+    pendingNo: 0n,
+    collateral: 0n,
+  } as UserPosition,
 }));
 
 vi.mock("next/link", () => ({
@@ -46,12 +65,13 @@ const mocks = vi.hoisted(() => ({
     getEpochInfo: vi.fn().mockResolvedValue({ epoch: 1 }),
   },
   wallet: {
-    publicKey: null,
+    publicKey: null as PublicKey | null,
     connected: false,
     connecting: false,
-    wallet: null,
-    wallets: [],
+    wallet: null as { adapter: { name: string; icon?: string }; readyState: string } | null,
+    wallets: [] as Array<{ adapter: { name: string; icon?: string }; readyState: string }>,
     select: vi.fn(),
+    connect: vi.fn().mockResolvedValue(undefined),
     disconnect: vi.fn(),
   },
   settingsCtx: {
@@ -65,7 +85,7 @@ const mocks = vi.hoisted(() => ({
   },
   refreshCtx: { nonce: 0, bump: vi.fn() },
   toastsCtx: {
-    toasts: [],
+    toasts: [] as ToastItem[],
     push: vi.fn(),
     update: vi.fn(),
     dismiss: vi.fn(),
@@ -145,14 +165,7 @@ vi.mock("@/hooks/use-feeds", () => ({
 vi.mock("@/hooks/use-market", () => ({
   useMarket: () => ({
     market: marketState.market,
-    position: {
-      yes: 0n,
-      no: 0n,
-      lpShares: 0n,
-      pendingYes: 0n,
-      pendingNo: 0n,
-      collateral: 0n,
-    } satisfies UserPosition,
+    position: marketState.position,
     positionLoading: false,
     positionFetching: false,
     positionError: false,
@@ -256,7 +269,18 @@ describe("Independent mobile layout & shell", () => {
     cleanup();
     navState.pathname = "/";
     marketState.market = null;
+    marketState.position = { ...emptyPosition };
+    mocks.wallet.publicKey = null;
+    mocks.wallet.connected = false;
+    mocks.wallet.connecting = false;
+    mocks.wallet.wallet = null;
+    mocks.wallet.wallets = [];
+    mocks.wallet.select.mockReset();
+    mocks.wallet.connect.mockReset().mockResolvedValue(undefined);
+    mocks.toastsCtx.toasts = [];
     delete document.documentElement.dataset.viewport;
+    delete document.documentElement.dataset.mobileSheetOpen;
+    document.documentElement.style.removeProperty("--m-sheet-h");
   });
 
   it("renders untouched desktop shell when viewport is desktop, and mobile shell with bottom nav on mobile", () => {
@@ -326,6 +350,12 @@ describe("Independent mobile layout & shell", () => {
 
     act(() => openFaucetMenu());
     expect(screen.getByTestId("mobile-faucet-sheet")).toBeInTheDocument();
+
+    // Dismiss open sheets so global modal/faucet flags reset cleanly for subsequent tests
+    await user.keyboard("{Escape}");
+    expect(screen.queryByTestId("mobile-faucet-sheet")).toBeNull();
+    expect(screen.queryByTestId("mobile-wallet-sheet")).toBeNull();
+    expect(screen.queryByTestId("mobile-menu-sheet")).toBeNull();
   });
 
   it("switches live between desktop and mobile when media query changes", () => {
@@ -379,5 +409,157 @@ describe("Independent mobile layout & shell", () => {
     expect(mobileCss).toMatch(
       /html\.intro-full \.m-topbar \.header-brand svg\s*\{[^}]*1920ms backwards/
     );
+  });
+
+  it("connects via select() for a new MWA wallet and calls connect() when retrying an already-selected wallet", async () => {
+    const user = userEvent.setup();
+    const mwaWallet = {
+      adapter: { name: "Mobile Wallet Adapter", icon: "" },
+      readyState: "Loadable",
+    };
+    mocks.wallet.wallets = [mwaWallet];
+    mocks.wallet.wallet = null;
+    mockMatchMedia(true);
+
+    const { rerender } = render(
+      <LocaleProvider>
+        <ViewportProvider initialIsMobile={true}>
+          <AppShell>
+            <div>Home</div>
+          </AppShell>
+        </ViewportProvider>
+      </LocaleProvider>
+    );
+
+    act(() => openWalletModal());
+    expect(screen.getByTestId("mobile-wallet-sheet")).toBeInTheDocument();
+    expect(document.documentElement.dataset.mobileSheetOpen).toBe("true");
+
+    await user.click(screen.getByRole("button", { name: /Mobile Wallet Adapter/i }));
+    expect(mocks.wallet.select).toHaveBeenCalledWith("Mobile Wallet Adapter");
+    expect(mocks.wallet.connect).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("mobile-wallet-sheet")).toBeNull();
+    expect(document.documentElement.dataset.mobileSheetOpen).toBeUndefined();
+
+    // Simulate MWA still selected in wallet-adapter state after a cancelled connect attempt
+    mocks.wallet.select.mockReset();
+    mocks.wallet.wallet = mwaWallet;
+    rerender(
+      <LocaleProvider>
+        <ViewportProvider initialIsMobile={true}>
+          <AppShell>
+            <div>Home</div>
+          </AppShell>
+        </ViewportProvider>
+      </LocaleProvider>
+    );
+
+    act(() => openWalletModal());
+    await user.click(screen.getByRole("button", { name: /Mobile Wallet Adapter/i }));
+    expect(mocks.wallet.connect).toHaveBeenCalledTimes(1);
+    expect(mocks.wallet.select).not.toHaveBeenCalled();
+  });
+
+  it("auto-closes mobile settle sheet on market tx confirmation and stays open on pending/error/other-market toasts", async () => {
+    const user = userEvent.setup();
+    const settledMarket: MarketView = {
+      ...makeLiveMarket(),
+      status: "resolved",
+      winner: "yes",
+      expiry: NOW - 600,
+      endTs: NOW - 600,
+      finishTs: NOW - 580,
+    };
+    marketState.market = settledMarket;
+    marketState.position = { ...emptyPosition, yes: 10_000_000n };
+    mockMatchMedia(true);
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const wrap = (node: ReactNode) => (
+      <QueryClientProvider client={qc}>
+        <LocaleProvider>
+          <ViewportProvider initialIsMobile={true}>{node}</ViewportProvider>
+        </LocaleProvider>
+      </QueryClientProvider>
+    );
+
+    const { rerender } = render(wrap(<MobileMarketDetailPage />));
+
+    // Open the bottom settle/redeem sheet from the sticky bottom action bar
+    const collectBtn = screen
+      .getByTestId("mobile-detail-action-bar")
+      .querySelector("button");
+    expect(collectBtn).not.toBeNull();
+    await user.click(collectBtn!);
+    expect(screen.getByTestId("mobile-settle-sheet")).toBeInTheDocument();
+    expect(document.documentElement.dataset.mobileSheetOpen).toBe("true");
+
+    // In-progress (info) toast must NOT close the sheet
+    mocks.toastsCtx.toasts = [
+      {
+        id: 101,
+        kind: "info",
+        title: "Collect winnings",
+        marketAddress: MARKET_KEY.toBase58(),
+        action: "redeem",
+      },
+    ];
+    rerender(wrap(<MobileMarketDetailPage />));
+    expect(screen.getByTestId("mobile-settle-sheet")).toBeInTheDocument();
+
+    // Error toast must NOT close the sheet
+    mocks.toastsCtx.toasts = [
+      {
+        id: 102,
+        kind: "err",
+        title: "Collect winnings failed",
+        marketAddress: MARKET_KEY.toBase58(),
+        action: "redeem",
+      },
+    ];
+    rerender(wrap(<MobileMarketDetailPage />));
+    expect(screen.getByTestId("mobile-settle-sheet")).toBeInTheDocument();
+
+    // Confirmed toast for an unrelated market must NOT close this sheet
+    mocks.toastsCtx.toasts = [
+      {
+        id: 103,
+        kind: "ok",
+        title: "Other market confirmed",
+        marketAddress: "11111111111111111111111111111111",
+        action: "redeem",
+      },
+    ];
+    rerender(wrap(<MobileMarketDetailPage />));
+    expect(screen.getByTestId("mobile-settle-sheet")).toBeInTheDocument();
+
+    // Confirmed toast for THIS market auto-closes the sheet cleanly
+    mocks.toastsCtx.toasts = [
+      {
+        id: 101,
+        kind: "ok",
+        title: "Collect winnings · Confirmed",
+        detail: "View transaction",
+        href: "https://explorer.solana.com/tx/abc?cluster=devnet",
+        marketAddress: MARKET_KEY.toBase58(),
+        action: "redeem",
+      },
+    ];
+    rerender(wrap(<MobileMarketDetailPage />));
+    expect(screen.queryByTestId("mobile-settle-sheet")).toBeNull();
+    expect(document.documentElement.dataset.mobileSheetOpen).toBeUndefined();
+
+    // Re-opening the sheet while that same confirmed toast is still visible does NOT re-close it
+    await user.click(collectBtn!);
+    expect(screen.getByTestId("mobile-settle-sheet")).toBeInTheDocument();
+  });
+
+  it("docks mobile toasts near the bottom action zone and floats above open sheets in mobile.css", () => {
+    const mobileCss = readFileSync(path.resolve(process.cwd(), "src/app/mobile.css"), "utf8");
+    expect(mobileCss).toMatch(/\.m-toast-viewport\s*\{[^}]*top:\s*auto;[^}]*bottom:\s*calc\(/);
+    expect(mobileCss).toContain(".m-toast-viewport.m-toast-detail");
+    expect(mobileCss).toContain('html[data-mobile-sheet-open="true"] .m-toast-viewport');
   });
 });

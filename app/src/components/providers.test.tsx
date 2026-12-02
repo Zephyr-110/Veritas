@@ -4,13 +4,21 @@ import { act, render, screen, cleanup } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import { markTxRefresh } from "@/hooks/use-markets";
 
+const navMock = vi.hoisted(() => ({
+  pathname: "/markets",
+  lastWallets: [] as unknown[],
+}));
+
 vi.mock("next/navigation", () => ({
-  usePathname: () => "/markets",
+  usePathname: () => navMock.pathname,
 }));
 
 vi.mock("@solana/wallet-adapter-react", () => ({
   ConnectionProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
-  WalletProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
+  WalletProvider: ({ children, wallets }: { children: ReactNode; wallets: unknown[] }) => {
+    navMock.lastWallets = wallets;
+    return <>{children}</>;
+  },
   useConnection: () => ({ connection: { rpcEndpoint: "https://api.devnet.solana.com" } }),
   useWallet: () => ({ publicKey: null, connected: false }),
 }));
@@ -25,6 +33,8 @@ const { Providers, LEGACY_DEFAULT_RPC, loadSettings, useRefresh, useToasts, MAX_
 
 afterEach(() => {
   cleanup();
+  navMock.pathname = "/markets";
+  navMock.lastWallets = [];
   vi.restoreAllMocks();
 });
 
@@ -267,5 +277,64 @@ describe("Settings legacy default RPC migration", () => {
     );
     const loaded = loadSettings(buildRpc);
     expect(loaded.rpcUrl).toBe(customRpc);
+  });
+});
+
+describe("ToastViewport and desktop wallet isolation", () => {
+  it("keeps desktop toast viewport fixed at bottom-5 right-5 and passes empty wallets on non-Android", () => {
+    render(
+      <Providers initialIsMobile={false}>
+        <div>Desktop</div>
+      </Providers>
+    );
+    const viewport = screen.getByTestId("desktop-toast-viewport");
+    expect(viewport.className).toContain("bottom-5");
+    expect(viewport.className).toContain("right-5");
+    expect(viewport.className).not.toContain("m-toast-viewport");
+    expect(navMock.lastWallets).toEqual([]);
+  });
+
+  it("applies mobile snackbar classes and detail-route modifier on /markets/[address]", () => {
+    const origMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation(() => ({
+        matches: true,
+        media: "(max-width: 767px)",
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+      })),
+    });
+
+    try {
+      navMock.pathname = "/markets";
+      const { rerender } = render(
+        <Providers initialIsMobile={true}>
+          <div>Mobile markets</div>
+        </Providers>
+      );
+      let viewport = screen.getByTestId("mobile-toast-viewport");
+      expect(viewport.className).toContain("m-toast-viewport");
+      expect(viewport.className).not.toContain("m-toast-detail");
+
+      navMock.pathname = "/markets/4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T";
+      rerender(
+        <Providers initialIsMobile={true}>
+          <div>Mobile detail</div>
+        </Providers>
+      );
+      viewport = screen.getByTestId("mobile-toast-viewport");
+      expect(viewport.className).toContain("m-toast-viewport");
+      expect(viewport.className).toContain("m-toast-detail");
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        writable: true,
+        configurable: true,
+        value: origMatchMedia,
+      });
+    }
   });
 });

@@ -143,13 +143,43 @@ html[lang="zh-CN"] .m-hero-title:not(:has([lang])) {
   animation: m-sheet-up 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
-/* Compact toast anchor on mobile so it never collides with bottom nav or trade bar */
+/* Bottom-docked snackbar toast on mobile so confirmations stay near the thumb/action zone:
+   - Tabbed routes: docked cleanly above the 54px bottom nav bar.
+   - Market detail routes: docked cleanly above the sticky Buy/Settle action bar.
+   - Open bottom sheets: floats 12px above the sheet's top edge, clamped safely below top safe area. */
+@keyframes m-toast-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
 .m-toast-viewport {
-  top: calc(3.75rem + env(safe-area-inset-top, 0px));
+  top: auto;
   left: 0.75rem;
   right: 0.75rem;
-  bottom: auto;
+  bottom: calc(4.25rem + env(safe-area-inset-bottom, 0px));
   width: auto;
+  transition: bottom 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.m-toast-viewport.m-toast-detail {
+  bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+}
+
+html[data-mobile-sheet-open="true"] .m-toast-viewport {
+  bottom: min(
+    calc(var(--m-sheet-h, 16rem) + 0.75rem),
+    calc(100dvh - 6.5rem - env(safe-area-inset-top, 0px))
+  );
+}
+
+.m-toast-viewport .toast-in {
+  animation: m-toast-up 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 /* Ensure range sliders are easy to drag with a thumb on mobile */
@@ -187,8 +217,12 @@ html.intro-full .m-bottom-nav {
 
 @media (prefers-reduced-motion: reduce) {
   .m-sheet-backdrop,
-  .m-sheet-panel {
+  .m-sheet-panel,
+  .m-toast-viewport .toast-in {
     animation: none;
+  }
+  .m-toast-viewport {
+    transition: none;
   }
   html.intro-wait .m-topbar .header-brand .brand-word,
   html.intro-wait .m-topbar .header-brand svg,

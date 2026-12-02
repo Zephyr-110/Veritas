@@ -8,6 +8,7 @@ const nextConfig = {
     "@solana/wallet-adapter-base",
     "@solana/wallet-adapter-react",
     "@solana/wallet-adapter-react-ui",
+    "@solana-mobile/wallet-adapter-mobile",
     "@coral-xyz/anchor",
   ],
   async headers() {

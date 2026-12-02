@@ -1,10 +1,32 @@
 "use client";
 
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { cx } from "@/components/ui";
 import { useT } from "@/i18n/provider";
+
+const activeSheetHeights = new Map<symbol, number>();
+
+function syncSheetOverlayVars() {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  if (activeSheetHeights.size === 0) {
+    delete root.dataset.mobileSheetOpen;
+    root.style.removeProperty("--m-sheet-h");
+    return;
+  }
+  root.dataset.mobileSheetOpen = "true";
+  let maxHeight = 0;
+  activeSheetHeights.forEach((h) => {
+    if (h > maxHeight) maxHeight = h;
+  });
+  if (maxHeight > 0) {
+    root.style.setProperty("--m-sheet-h", `${Math.round(maxHeight)}px`);
+  } else {
+    root.style.removeProperty("--m-sheet-h");
+  }
+}
 
 export function MobileSheet({
   open,
@@ -26,6 +48,7 @@ export function MobileSheet({
   testId?: string;
 }) {
   const t = useT();
+  const panelRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open || typeof document === "undefined") return;
@@ -41,6 +64,29 @@ export function MobileSheet({
     };
   }, [open, onClose]);
 
+  useEffect(() => {
+    if (!open || typeof document === "undefined") return;
+    const token = Symbol("mobile-sheet");
+    const measure = () => {
+      const h = panelRef.current?.getBoundingClientRect().height ?? 0;
+      activeSheetHeights.set(token, h);
+      syncSheetOverlayVars();
+    };
+    measure();
+    const ro =
+      typeof ResizeObserver !== "undefined" && panelRef.current
+        ? new ResizeObserver(measure)
+        : null;
+    if (ro && panelRef.current) {
+      ro.observe(panelRef.current);
+    }
+    return () => {
+      ro?.disconnect();
+      activeSheetHeights.delete(token);
+      syncSheetOverlayVars();
+    };
+  }, [open]);
+
   if (!open || typeof document === "undefined") return null;
 
   return createPortal(
@@ -52,6 +98,7 @@ export function MobileSheet({
       onClick={onClose}
     >
       <div
+        ref={panelRef}
         className={cx(
           "m-sheet-panel panel-float flex max-h-[88dvh] w-full max-w-lg flex-col border-t border-[var(--line)]",
           className
