@@ -65,8 +65,8 @@ pub fn resolve_market(ctx: Context<ResolveMarket>, param: ResolveMarketParam) ->
         .map_err(|e| error!(ErrorCode::from(e)))?;
     drop(state_data);
 
-    // ===================== 组织第二道防线 =====================
-    // 如果夹逼不满足，则直接按照计数器账户判断 post 是否合法，若不然则回滚
+    // ===================== Second line of defense =====================
+    // If the squeeze does not hold, judge post by the counter account alone; revert if it is not legal.
     let squeeze = (pre.round == r_max && post.round == 1 && pre.epoch.checked_add(1) == Some(post.epoch))
         || (pre.round < r_max && Some(post.round) == pre.round.checked_add(1) && pre.epoch == post.epoch);
     let certified = match snapshot {
@@ -75,7 +75,7 @@ pub fn resolve_market(ctx: Context<ResolveMarket>, param: ResolveMarketParam) ->
     };
     require!(squeeze || certified, ErrorCode::UnableCompleteCheckout);
 
-    // ===================== 如果没问题就可以赋值和结算了 =====================
+    // ===================== All checks passed: assign and settle =====================
     let pre_ts = i64::from(pre.observations_timestamp);
     let post_ts = i64::from(post.observations_timestamp);
     require!(

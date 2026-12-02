@@ -24,11 +24,11 @@ pub struct TakeSnapshot<'info> {
     )]
     pub snapshot: Account<'info, MarketSnapshot>,
 
-    /// CHECK: 地址被 market 钉死、owner 由约束校验，handler 里只读原始字节
+    /// CHECK: Address is pinned to market.ocr2_state and owner is verified by account constraints; the handler only reads raw bytes.
     #[account(address = market.ocr2_state, owner = CHAINLINK_OCR2_PROGRAM_ID)]
     pub ocr2_state: UncheckedAccount<'info>,
 
-    /// CHECK: 地址在 handler 里按白名单反查校验、owner 由约束校验，只读原始字节
+    /// CHECK: Address is validated against the feed whitelist in the handler and owner is verified by account constraints; only raw bytes are read.
     #[account(owner = CHAINLINK_STORE_PROGRAM_ID)]
     pub feed: UncheckedAccount<'info>,
 
@@ -37,7 +37,7 @@ pub struct TakeSnapshot<'info> {
 }
 
 
-// 官方账户偏移常量
+// Official Chainlink account byte-offset constants
 pub const STATE_ROUND_OFFSET: usize = 273;
 pub const STATE_EPOCH_OFFSET: usize = 276;
 pub const FEED_COUNTER_OFFSET: usize = 143;

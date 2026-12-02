@@ -91,7 +91,7 @@ pub struct BurnAccount<'info> {
 }
 
 pub fn burn_account(ctx: Context<BurnAccount>) -> Result<()> {
-    // ======================== 把抵押物得底子转给庄家 ========================
+    // ======================== Transfer remaining collateral to the house ========================
     let collateral_account = TransferChecked {
         from: ctx.accounts.collateral_vault.to_account_info(),
         mint: ctx.accounts.collateral_mint.to_account_info(),
@@ -109,7 +109,7 @@ pub fn burn_account(ctx: Context<BurnAccount>) -> Result<()> {
     let decimals = ctx.accounts.collateral_mint.decimals;
     transfer_checked(collateral_cpi_context, transfer_amount, decimals)?;
 
-    // ======================== 销毁池中代币 ========================
+    // ======================== Burn remaining tokens in the pools ========================
     // Yes
     let yes_burn_account = Burn {
         mint: ctx.accounts.yes_mint.to_account_info(),
@@ -138,7 +138,7 @@ pub fn burn_account(ctx: Context<BurnAccount>) -> Result<()> {
     );
     burn(no_burn_cpi_context, ctx.accounts.no_pool.amount)?;
 
-    // ======================== 销毁金库及双边代币池 ========================
+    // ======================== Close collateral vault and both token pools ========================
     // Yes
     let close_yes = CloseAccount {
         account: ctx.accounts.yes_pool.to_account_info(),
@@ -177,10 +177,10 @@ pub fn burn_account(ctx: Context<BurnAccount>) -> Result<()> {
     );
     close_account(collateral_close_context)?;
 
-    // ======================== 销毁 Market ========================
+    // ======================== Close Market account ========================
     ctx.accounts.market.close(ctx.accounts.signer.to_account_info())?;
 
-    // ======================== 销毁 Snapshot ========================
+    // ======================== Close Snapshot account ========================
     ctx.accounts.snapshot.close(ctx.accounts.signer.to_account_info())?;
 
     Ok(())
