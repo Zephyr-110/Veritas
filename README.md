@@ -9,6 +9,7 @@
 - **Live Devnet Sandbox:** [Open Veritas on Solana Devnet](https://veritas.zephyr110.com/)
 - **Live Settlement Proof:** [`5d5FcdpyBHcibizcMP3CEgcWEWRQVruvh8QhGQGVq9FPevfbGno4fDjM2KVhpbuVsavrZRud8PCqJaeiBzeg6uzp`](https://explorer.solana.com/tx/5d5FcdpyBHcibizcMP3CEgcWEWRQVruvh8QhGQGVq9FPevfbGno4fDjM2KVhpbuVsavrZRud8PCqJaeiBzeg6uzp?cluster=devnet) — first live proof of primary-track adjacent-round (`epoch/round`) settlement.
 - Across six Devnet Chainlink OCR2 feeds, **172,714 reports** landed on November 22, 2026 (UTC). The round sequence jumped **24 times**. When a jump straddles market expiry, a matching on-chain snapshot can certify the two reports for settlement. [Census, transaction signatures and replay instructions](docs/oracle-census-2026-11-22.md)
+- **Watch:** [Pitch (3 min)](https://youtu.be/DSd2qXPYWqI) · [Technical walkthrough (4.5 min)](https://youtu.be/fzABLGRJNvA)
 
 ![Veritas homepage with live Chainlink prices and the sandbox entry point](app/public/veritas-home.png)
 
@@ -190,10 +191,10 @@ cp .env.example .env.local   # optional; defaults target Solana Devnet
 npm run dev                  # start Next.js dev server on http://localhost:3000
 npm run typecheck            # TypeScript check (tsc --noEmit)
 npm run lint                 # ESLint check (eslint .)
-npm run test:coverage        # Run all 46 Vitest suites (465 tests + 4 opt-in devnet checks) with v8 coverage gates
+npm run test:coverage        # Run all Vitest suites (510 tests + 4 opt-in devnet checks) with v8 coverage gates
 ```
 
-From the repository root, `scripts/` also includes **6 `node --test` suites (59 tests)** (`scripts/settle.test.js`, `scripts/db.test.js`, and `scripts/sandbox/*.test.js`).
+From the repository root, `scripts/` also includes **6 `node --test` suites** (`scripts/settle.test.js`, `scripts/db.test.js`, and `scripts/sandbox/*.test.js`).
 
 The default public Devnet RPC is rate-limited. For local development, set `NEXT_PUBLIC_SOLANA_RPC` in `app/.env.local` to your own Devnet RPC endpoint.
 
@@ -221,7 +222,7 @@ The client IDL under `app/src/idl/` is generated via `npm run gen-idl` (from `ap
 - **pm-AMM research**: The pricing model follows Paradigm's pm-AMM research paper by Ciamac Moallemi & Dan Robinson (2024).
 - **pm-AMM implementation**: The on-chain math modules (pm_math.rs, lut.rs) are adapted from the open-source pm-amm implementation by MattDgn (MIT) — the codebase published in Predict's pm-amm repository. Veritas's fee-surface constants and boundary protections were added inside these modules.
 - **Chainlink**: Settlement data comes from the Chainlink network's OCR2 reports. The in-contract verification and parsing of those reports follows the specification of Chainlink's open-source chainlink-solana implementation. The settlement engine built on top of it — adjacent-report adjudication, the snapshot witness, and recovery of reports from failed transactions — is Veritas's own design.
-- **Everything else**: The market lifecycle, the duration-adaptive 50–300 bps fee curve (100% to LPs, zero protocol take), the keeper system, and the venue's operation are the author's own work.
+- **Everything else**: The market lifecycle, the fee surface calibrated to market duration (50–300 bps, 100% to LPs, zero protocol take), the keeper system, and the venue's operation are the author's own work.
 
 ---
 
