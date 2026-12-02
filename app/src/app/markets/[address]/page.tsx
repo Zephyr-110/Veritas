@@ -28,6 +28,8 @@ import { useGuestSession } from "@/components/guest-session";
 import { useSettings } from "@/components/providers";
 import { MarketDetailSkeleton } from "@/components/skeletons";
 import { useLocale, useT } from "@/i18n/provider";
+import { useIsMobile } from "@/components/viewport";
+import { MobileMarketDetailPage } from "@/components/mobile/mobile-market-detail";
 
 type Spot = { price: number; publishTime: number | null } | null;
 
@@ -69,6 +71,12 @@ function MarketBackLink({ address }: { address: string }) {
 }
 
 export default function MarketDetailPage() {
+  const isMobile = useIsMobile();
+  if (isMobile) return <MobileMarketDetailPage />;
+  return <DesktopMarketDetailPage />;
+}
+
+function DesktopMarketDetailPage() {
   const params = useParams<{ address: string }>();
   const address = params.address;
   const {

@@ -21,8 +21,16 @@ import { Button, DataFreshness, Reveal, StableText, onSpot } from "@/components/
 import { useGuestSession } from "@/components/guest-session";
 import { useLocale, useT } from "@/i18n/provider";
 import { tPair } from "@/i18n/store";
+import { useIsMobile } from "@/components/viewport";
+import { MobileHomePage } from "@/components/mobile/mobile-home";
 
 export default function HomePage() {
+  const isMobile = useIsMobile();
+  if (isMobile) return <MobileHomePage />;
+  return <DesktopHomePage />;
+}
+
+function DesktopHomePage() {
   const {
     hydrated,
     mode,

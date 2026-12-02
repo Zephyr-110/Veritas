@@ -14,6 +14,8 @@ import { TickingCountdown } from "@/components/live";
 import { useEffectivePublicKey } from "@/components/guest-session";
 import { useT } from "@/i18n/provider";
 import type { MarketView } from "@/lib/markets";
+import { useIsMobile } from "@/components/viewport";
+import { MobileMarketsPage } from "@/components/mobile/mobile-markets";
 
 type Tape = "hot" | "unsettled" | "history";
 
@@ -427,10 +429,16 @@ function MarketsPageInner() {
   );
 }
 
+function MarketsPageSwitch() {
+  const isMobile = useIsMobile();
+  if (isMobile) return <MobileMarketsPage />;
+  return <MarketsPageInner />;
+}
+
 export default function MarketsPage() {
   return (
     <Suspense fallback={<MarketsSkeleton />}>
-      <MarketsPageInner />
+      <MarketsPageSwitch />
     </Suspense>
   );
 }

@@ -18,6 +18,8 @@ import { LiveCountdown } from "@/components/live";
 import { formatYesNo } from "@/lib/format";
 import { questionTitle } from "@/lib/display";
 import { useLocale } from "@/i18n/provider";
+import { useIsMobile } from "@/components/viewport";
+import { MobileHelpPage } from "@/components/mobile/mobile-help";
 
 function ValueCard({
   icon: Icon,
@@ -179,6 +181,12 @@ function LiveNowCard() {
 }
 
 export default function HelpPage() {
+  const isMobile = useIsMobile();
+  if (isMobile) return <MobileHelpPage />;
+  return <DesktopHelpPage />;
+}
+
+function DesktopHelpPage() {
   return (
     <div className="mx-auto w-full max-w-4xl stack-6 fade-in">
       <Reveal>

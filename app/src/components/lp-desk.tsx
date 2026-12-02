@@ -23,6 +23,7 @@ export function LpDesk({
   positionError = false,
   onRetryPosition,
   withdrawOnly = false,
+  frameless = false,
 }: {
   market: MarketView;
   position: UserPosition;
@@ -30,6 +31,7 @@ export function LpDesk({
   positionError?: boolean;
   onRetryPosition?: () => void;
   withdrawOnly?: boolean;
+  frameless?: boolean;
 }) {
   const program = useProgram();
   const { publicKey } = useWallet();
@@ -189,9 +191,8 @@ export function LpDesk({
     }
   };
 
-  return (
-    <div id="lp-withdraw" className="scroll-mt-20">
-      <Card className="stack-4">
+  const inner = (
+    <>
         {onlyWithdraw ? (
           <div className="text-base font-medium text-white">
             <StableText k="lp.finalizedTitle" />
@@ -365,7 +366,20 @@ export function LpDesk({
             <StableText k="lp.withdrawnRedeemHint" vars={{ symbol: COLLATERAL_SYMBOL }} block />
           </p>
         ) : null}
-      </Card>
+    </>
+  );
+
+  if (frameless) {
+    return (
+      <div id="lp-withdraw" className="stack-3.5 scroll-mt-20">
+        {inner}
+      </div>
+    );
+  }
+
+  return (
+    <div id="lp-withdraw" className="scroll-mt-20">
+      <Card className="stack-4">{inner}</Card>
     </div>
   );
 }

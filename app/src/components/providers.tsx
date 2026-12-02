@@ -34,6 +34,7 @@ import { localizeError, parseTxError } from "@/lib/errors";
 import { hasKey } from "@/i18n/store";
 import { markTxRefresh } from "@/hooks/use-markets";
 import { GuestSessionProvider } from "./guest-session";
+import { ViewportProvider, useIsMobile } from "./viewport";
 
 import "@solana/wallet-adapter-react-ui/styles.css";
 
@@ -446,8 +447,15 @@ function ToastViewport({
   toasts: ToastItem[];
   dismiss: (id: number) => void;
 }) {
+  const isMobile = useIsMobile();
   return (
-    <div className="pointer-events-none fixed bottom-5 right-5 z-[80] flex w-[min(92vw,360px)] flex-col gap-2">
+    <div
+      className={
+        isMobile
+          ? "m-toast-viewport pointer-events-none fixed z-[80] flex flex-col gap-2"
+          : "pointer-events-none fixed bottom-5 right-5 z-[80] flex w-[min(92vw,360px)] flex-col gap-2"
+      }
+    >
       {toasts.map((item) => (
         <div
           key={item.id}
@@ -489,7 +497,13 @@ function ToastViewport({
   );
 }
 
-export function Providers({ children }: { children: ReactNode }) {
+export function Providers({
+  children,
+  initialIsMobile = false,
+}: {
+  children: ReactNode;
+  initialIsMobile?: boolean;
+}) {
   const [queryClient] = useState(
     () =>
       new QueryClient({
@@ -505,9 +519,11 @@ export function Providers({ children }: { children: ReactNode }) {
   );
   return (
     <QueryClientProvider client={queryClient}>
-      <LocaleProvider>
-        <SettingsInner>{children}</SettingsInner>
-      </LocaleProvider>
+      <ViewportProvider initialIsMobile={initialIsMobile}>
+        <LocaleProvider>
+          <SettingsInner>{children}</SettingsInner>
+        </LocaleProvider>
+      </ViewportProvider>
     </QueryClientProvider>
   );
 }

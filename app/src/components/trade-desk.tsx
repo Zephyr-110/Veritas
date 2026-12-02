@@ -46,6 +46,8 @@ export function TradeDesk({
   positionError = false,
   positionStale = false,
   onRetryPosition,
+  initialSide,
+  frameless = false,
 }: {
   market: MarketView;
   position: UserPosition;
@@ -53,6 +55,8 @@ export function TradeDesk({
   positionError?: boolean;
   positionStale?: boolean;
   onRetryPosition?: () => void;
+  initialSide?: Side;
+  frameless?: boolean;
 }) {
   const program = useProgram();
   const { publicKey: realPublicKey } = useWallet();
@@ -84,14 +88,18 @@ export function TradeDesk({
     : market.decimals;
 
   const [tab, setTab] = useState<"bet" | "swap">("bet");
-  const [side, setSide] = useState<Side>("yes");
+  const [side, setSide] = useState<Side>(initialSide ?? "yes");
   const [amount, setAmount] = useState("2");
   const [slippage, setSlippage] = useState(DEFAULT_SLIPPAGE_BPS);
 
   useEffect(() => {
+    if (initialSide) {
+      setSide(initialSide);
+      return;
+    }
     const q = new URLSearchParams(window.location.search).get("side");
     if (q === "yes" || q === "no") setSide(q);
-  }, []);
+  }, [initialSide]);
 
   const parsed = useMemo(() => {
     try {
@@ -253,8 +261,8 @@ export function TradeDesk({
           : "trade.buyNo"
         : "trade.switch";
 
-  return (
-    <Card className="desk flex flex-col gap-4">
+  const content = (
+    <>
       {sim ? (
         <div className="flex items-start gap-2.5 border border-[var(--line)] bg-[var(--seg-bg)] px-3 py-2 text-xs leading-5 text-zinc-300">
           <span className="shrink-0 border border-[var(--line)] bg-[var(--card-bg)] px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-white">
@@ -573,6 +581,7 @@ export function TradeDesk({
       </div>
       <Button
         type="button"
+        className={frameless ? "h-11 w-full" : undefined}
         busy={anyBusy}
         disabled={anyBusy || (isSandbox && locked) || !!disabledReasonKey}
         onClick={() => void submit()}
@@ -583,6 +592,12 @@ export function TradeDesk({
           <StableText k={submitLabelKey} align="center" />
         )}
       </Button>
-    </Card>
+    </>
   );
+
+  if (frameless) {
+    return <div className="flex flex-col gap-3.5">{content}</div>;
+  }
+
+  return <Card className="desk flex flex-col gap-4">{content}</Card>;
 }

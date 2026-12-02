@@ -43,6 +43,8 @@ import { TickingCountdown } from "@/components/live";
 import { MeSkeleton } from "@/components/skeletons";
 import { useT } from "@/i18n/provider";
 import { COLLATERAL_SYMBOL } from "@/lib/constants";
+import { useIsMobile } from "@/components/viewport";
+import { MobileMePage } from "@/components/mobile/mobile-me";
 
 type Row = DeserializedPositionRow;
 type BetGroupKey = "open" | "claimable" | "settled";
@@ -171,6 +173,12 @@ const DEFAULT_GROUP_PAGES: Record<PositionGroupKey, number> = {
 };
 
 export default function MePage() {
+  const isMobile = useIsMobile();
+  if (isMobile) return <MobileMePage />;
+  return <DesktopMePage />;
+}
+
+function DesktopMePage() {
   const {
     effectivePublicKey,
     isSandbox,

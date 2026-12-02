@@ -28,6 +28,8 @@ import { Button, Reveal, StableText, TextInput, choiceClass, onSpot, openWalletM
 import { useGuestSession } from "@/components/guest-session";
 import { useI18n, useT } from "@/i18n/provider";
 import type { FeedKey } from "@/lib/types";
+import { useIsMobile } from "@/components/viewport";
+import { MobileCreatePage } from "@/components/mobile/mobile-create";
 
 const PRESETS = [
   { id: "5m", key: "create.preset5m" as const, ms: 5 * 60 * 1000 },
@@ -109,6 +111,12 @@ function Row({
 }
 
 export default function CreatePage() {
+  const isMobile = useIsMobile();
+  if (isMobile) return <MobileCreatePage />;
+  return <DesktopCreatePage />;
+}
+
+function DesktopCreatePage() {
   const router = useRouter();
   const program = useProgram();
   const { connection } = useConnection();

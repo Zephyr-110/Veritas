@@ -519,7 +519,7 @@ export function openWalletModal() {
   setWalletModalOpen(true);
 }
 
-function useWalletModalState(): [boolean, (next: boolean) => void] {
+export function useWalletModalState(): [boolean, (next: boolean) => void] {
   const [isOpen, setIsOpen] = useState(walletModalOpen);
   useEffect(() => {
     setIsOpen(walletModalOpen);
@@ -827,6 +827,19 @@ function setFaucetMenuOpen(next: boolean | ((prev: boolean) => boolean)) {
 
 export function openFaucetMenu() {
   setFaucetMenuOpen(true);
+}
+
+export function useFaucetMenuState(): [boolean, (next: boolean | ((prev: boolean) => boolean)) => void] {
+  const [open, setOpen] = useState(faucetMenuOpen);
+  useEffect(() => {
+    setOpen(faucetMenuOpen);
+    const sync = () => setOpen(faucetMenuOpen);
+    faucetMenuListeners.add(sync);
+    return () => {
+      faucetMenuListeners.delete(sync);
+    };
+  }, []);
+  return [open, setFaucetMenuOpen];
 }
 
 export function HeaderFaucet({ popoverAlign = "right" }: { popoverAlign?: "right" | "left" } = {}) {

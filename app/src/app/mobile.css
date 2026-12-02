@@ -1,0 +1,173 @@
+/* Dedicated mobile-web layout styles.
+ * Scoped strictly to `.m-*` classes and `[data-viewport="mobile"]`
+ * so desktop layouts and styles remain completely unaffected. */
+
+.m-shell {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+/* Mobile-only fractional vertical stack spacing helpers (scoped strictly to mobile) */
+[data-viewport="mobile"] .stack-0\.5 { display: flex; flex-direction: column; gap: 0.125rem; }
+[data-viewport="mobile"] .stack-1\.5 { display: flex; flex-direction: column; gap: 0.375rem; }
+[data-viewport="mobile"] .stack-2\.5 { display: flex; flex-direction: column; gap: 0.625rem; }
+[data-viewport="mobile"] .stack-3\.5 { display: flex; flex-direction: column; gap: 0.875rem; }
+
+.m-topbar {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.m-bottom-nav {
+  background: color-mix(in srgb, var(--bg) 86%, transparent);
+  backdrop-filter: blur(28px) saturate(175%);
+  -webkit-backdrop-filter: blur(28px) saturate(175%);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+[data-theme="light"] .m-bottom-nav {
+  background: rgba(244, 244, 246, 0.94);
+}
+
+.m-action-bar {
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: blur(28px) saturate(175%);
+  -webkit-backdrop-filter: blur(28px) saturate(175%);
+  padding-bottom: calc(0.625rem + env(safe-area-inset-bottom, 0px));
+}
+
+[data-theme="light"] .m-action-bar {
+  background: rgba(244, 244, 246, 0.96);
+}
+
+.m-main-tabbed {
+  padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
+}
+
+.m-main-detail {
+  padding-bottom: calc(6.25rem + env(safe-area-inset-bottom, 0px));
+}
+
+.m-safe-pb {
+  padding-bottom: calc(0.875rem + env(safe-area-inset-bottom, 0px));
+}
+
+.m-safe-pb-sm {
+  height: env(safe-area-inset-bottom, 0px);
+}
+
+/* Sticky sub-header sitting directly below the 52px mobile top bar */
+.m-subbar {
+  position: sticky;
+  top: calc(52px + env(safe-area-inset-top, 0px));
+  z-index: 30;
+  margin-left: -0.875rem;
+  margin-right: -0.875rem;
+  padding: 0.625rem 0.875rem;
+  background: color-mix(in srgb, var(--bg) 84%, transparent);
+  border-bottom: 1px solid var(--hair);
+  backdrop-filter: blur(24px) saturate(170%);
+  -webkit-backdrop-filter: blur(24px) saturate(170%);
+}
+
+[data-theme="light"] .m-subbar {
+  background: rgba(244, 244, 246, 0.92);
+}
+
+/* Horizontal scroll rails with hidden scrollbars */
+.m-scroll-x {
+  display: flex;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.m-scroll-x::-webkit-scrollbar {
+  display: none;
+}
+
+/* Prevent iOS Safari auto-zoom on form field focus inside mobile views & sheets */
+[data-viewport="mobile"] input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
+[data-viewport="mobile"] select,
+[data-viewport="mobile"] textarea {
+  font-size: 16px;
+}
+
+/* Mobile-optimized serif display titles */
+.m-title {
+  font-family: "Newsreader", "Noto Serif SC", "Songti SC", Georgia, serif;
+  font-size: 26px;
+  line-height: 1.18;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--ink-strong);
+}
+
+.m-hero-title {
+  font-family: "Newsreader", "Noto Serif SC", "Songti SC", Georgia, serif;
+  font-size: clamp(28px, 7.6vw, 36px);
+  line-height: 1.14;
+  font-weight: 600;
+  color: var(--ink-strong);
+}
+
+.m-hero-title :lang(en) {
+  letter-spacing: -0.02em;
+}
+.m-hero-title :lang(zh-CN),
+html[lang="zh-CN"] .m-hero-title:not(:has([lang])) {
+  letter-spacing: 0.01em;
+}
+
+/* Bottom sheet entrance motion */
+@keyframes m-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes m-sheet-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 28px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.m-sheet-backdrop {
+  animation: m-backdrop-in 160ms ease-out both;
+}
+
+.m-sheet-panel {
+  animation: m-sheet-up 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Compact toast anchor on mobile so it never collides with bottom nav or trade bar */
+.m-toast-viewport {
+  top: calc(3.75rem + env(safe-area-inset-top, 0px));
+  left: 0.75rem;
+  right: 0.75rem;
+  bottom: auto;
+  width: auto;
+}
+
+/* Ensure range sliders are easy to drag with a thumb on mobile */
+[data-viewport="mobile"] input[type="range"] {
+  height: 4px;
+}
+[data-viewport="mobile"] input[type="range"]::-webkit-slider-thumb {
+  width: 20px;
+  height: 20px;
+}
+[data-viewport="mobile"] input[type="range"]::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-sheet-backdrop,
+  .m-sheet-panel {
+    animation: none;
+  }
+}
