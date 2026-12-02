@@ -35,6 +35,9 @@ describe("errors", () => {
     it("maps common RPC/network messages", () => {
       expect(parseTxError({ message: "Account does not exist" })).toBe("errors.accountMissing");
       expect(parseTxError({ message: "wallet rejected the request" })).toBe("errors.rejected");
+      expect(parseTxError({ message: "Wallet connection cancelled by user" })).toBe(
+        "errors.walletCancelled"
+      );
       expect(parseTxError({ message: "ECONNREFUSED" })).toBe("errors.rpc");
       expect(parseTxError({ message: "429 rate limit" })).toBe("errors.rpcRate");
     });

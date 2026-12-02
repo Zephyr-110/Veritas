@@ -711,6 +711,7 @@
     "mintNotFound": "找不到抵押铸币。请检查设置。",
     "decode": "链上数据无法读取。请重试，或到设置检查程序地址。",
     "wallet": "钱包错误。请重连后重试。",
+    "walletCancelled": "已取消连接钱包。",
     "sandboxIpLimit": "当前 IP 24 小时内沙盒领币次数已达上限（5 次），请连接真实钱包继续。",
     "sandboxDailyCap": "今日 Devnet 测试 SOL 发放额度已达上限，请连接真实钱包或明日再试。",
     "sandboxLocked": "请求处理中，请 10 秒后重试。",

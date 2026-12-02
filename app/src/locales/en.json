@@ -711,6 +711,7 @@
     "mintNotFound": "Collateral mint not found. Check Settings.",
     "decode": "On-chain data could not be read. Retry, or check the program address in Settings.",
     "wallet": "Wallet error. Reconnect and retry.",
+    "walletCancelled": "Wallet connection was cancelled.",
     "sandboxIpLimit": "This IP has reached the 24h Sandbox Account (Devnet) claim limit (5). Connect a real wallet to continue.",
     "sandboxDailyCap": "Daily Devnet SOL sandbox disbursement limit reached. Connect a real wallet or retry tomorrow.",
     "sandboxLocked": "Faucet request already processed recently. Retry in 10 seconds.",
