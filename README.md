@@ -11,6 +11,15 @@
 - Across six Devnet Chainlink OCR2 feeds, **172,714 reports** landed on November 22, 2026 (UTC). The round sequence jumped **24 times**. When a jump straddles market expiry, a matching on-chain snapshot can certify the two reports for settlement. [Census, transaction signatures and replay instructions](docs/oracle-census-2026-11-22.md)
 - **Watch:** [Pitch (3 min)](https://youtu.be/DSd2qXPYWqI) · [Technical walkthrough (4.5 min)](https://youtu.be/fzABLGRJNvA)
 
+## Built during the hackathon (Dec 1–8)
+
+Veritas started in late October 2026; the core protocol — market lifecycle, trading, vault, OCR2 settlement engine — predates the hackathon. What this window added, each step verifiable in the public repository or on-chain:
+
+- **Dec 1** — frontend cold-start and intro rework; pitch and technical films shot from the live venue.
+- **Dec 2** — dedicated mobile layout for every route, Android Mobile Wallet Adapter support, LP pending amounts on the live-accrual basis.
+- **Dec 3–8** — split third-party pm-AMM notices into `THIRD_PARTY_NOTICES.md` with standard MIT `LICENSE`; switched `scripts/settle.js` to expiry-anchored time-windowed OCR2 lookup (recovering pairs >24h past expiry with explicit lookback diagnostics); streamlined the create → copy link → auto-settle → Ruling Evidence flow across desktop and mobile.
+- **Dec 1–8** — the venue runs at full cadence on devnet (15-minute markets around the clock, a daily 24-hour market, sandbox on demand) and stays live through judging, every settlement inspectable on-chain.
+
 ![Veritas homepage with live Chainlink prices and the sandbox entry point](app/public/veritas-home.png)
 
 A non-custodial binary prediction market on Solana. Pricing follows a dynamic [pm-AMM](https://www.paradigm.xyz/2024/11/pm-amms) invariant, settlement is verified directly on-chain against signed **Chainlink OCR2** oracle reports (with a permissionless expiry snapshot backstop), and every circulating YES/NO complete set is backed 1:1 by collateral in the market vault.
