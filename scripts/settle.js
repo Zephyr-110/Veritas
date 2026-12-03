@@ -77,6 +77,12 @@ const RAW_REPORT_HEADER_LEN = 1 + CONTEXT_LEN + REPORT_LEN;
 
 const MAX_SIGNATURE_PAGES = 20;
 const SIGNATURES_PER_PAGE = 500;
+const TIME_WINDOW_PAGE_LIMIT = 100;
+const TIME_WINDOW_MAX_PAGES_PER_PASS = 12;
+const TIME_WINDOW_FOCUS_SEC = 30;
+const TIME_WINDOW_TIGHT_SEC = 120;
+const TIME_WINDOW_WIDE_PRE_SEC = 900;
+const TIME_WINDOW_WIDE_POST_SEC = 3600;
 const TX_BATCH_SIZE = 8;
 const SELF_SETTLE_SLOT_PREFIX = "settle-slot-";
 const WATCH_SLOT_PREFIX = "expiry-slot-";
@@ -414,29 +420,151 @@ function decodeIxData(raw) {
 }
 
 function extractOcr2Instructions(tx) {
-  if (!tx) return [];
+  if (!tx || !tx.transaction || !tx.transaction.message) return [];
   const message = tx.transaction.message;
-  const accountKeys = message.getAccountKeys({
-    accountKeysFromLookups: tx.meta && tx.meta.loadedAddresses ? tx.meta.loadedAddresses : undefined,
-  });
   const out = [];
-  for (const ix of message.compiledInstructions) {
-    const pid = accountKeys.get(ix.programIdIndex);
-    if (pid && pid.equals(CHAINLINK_OCR2_PROGRAM_ID)) {
+
+  if (typeof message.getAccountKeys === "function") {
+    const accountKeys = message.getAccountKeys({
+      accountKeysFromLookups: tx.meta && tx.meta.loadedAddresses ? tx.meta.loadedAddresses : undefined,
+    });
+    for (const ix of message.compiledInstructions || []) {
+      const pid = accountKeys.get(ix.programIdIndex);
+      if (pid && pid.equals(CHAINLINK_OCR2_PROGRAM_ID)) {
+        out.push(decodeIxData(ix.data));
+      }
+    }
+    if (tx.meta && tx.meta.innerInstructions) {
+      for (const group of tx.meta.innerInstructions) {
+        for (const ix of group.instructions) {
+          const pid = accountKeys.get(ix.programIdIndex);
+          if (pid && pid.equals(CHAINLINK_OCR2_PROGRAM_ID)) {
+            out.push(decodeIxData(ix.data));
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  // Raw JSON-RPC transaction shape (e.g. getTransactionsForAddress with encoding: "json")
+  const lookup = tx.meta && tx.meta.loadedAddresses;
+  const keys = [
+    ...(message.accountKeys || []),
+    ...(lookup && lookup.writable ? lookup.writable : []),
+    ...(lookup && lookup.readonly ? lookup.readonly : []),
+  ];
+  const ocr2PidStr = CHAINLINK_OCR2_PROGRAM_ID.toBase58();
+  const keyStr = (idx) => {
+    const k = keys[idx];
+    if (!k) return null;
+    if (typeof k === "string") return k;
+    if (typeof k.toBase58 === "function") return k.toBase58();
+    if (typeof k.pubkey === "string") return k.pubkey;
+    return null;
+  };
+  for (const ix of message.instructions || message.compiledInstructions || []) {
+    if (keyStr(ix.programIdIndex) === ocr2PidStr) {
       out.push(decodeIxData(ix.data));
     }
   }
   if (tx.meta && tx.meta.innerInstructions) {
     for (const group of tx.meta.innerInstructions) {
-      for (const ix of group.instructions) {
-        const pid = accountKeys.get(ix.programIdIndex);
-        if (pid && pid.equals(CHAINLINK_OCR2_PROGRAM_ID)) {
+      for (const ix of group.instructions || []) {
+        if (keyStr(ix.programIdIndex) === ocr2PidStr) {
           out.push(decodeIxData(ix.data));
         }
       }
     }
   }
   return out;
+}
+
+function formatDurationSec(seconds) {
+  const s = Math.max(0, Math.round(Number(seconds) || 0));
+  if (s < 120) return `${s}s`;
+  if (s < 7200) return `${(s / 60).toFixed(1)}m`;
+  return `${(s / 3600).toFixed(1)}h`;
+}
+
+function fmtIso(tsSec) {
+  return new Date(tsSec * 1000).toISOString().replace(".000Z", "Z");
+}
+
+function describeNearestReports(reports, endTs) {
+  let nearestPre = null;
+  let nearestPost = null;
+  for (const r of reports) {
+    if (r.observationsTimestamp < endTs) {
+      if (!nearestPre || r.observationsTimestamp > nearestPre.observationsTimestamp) {
+        nearestPre = r;
+      }
+    } else if (!nearestPost || r.observationsTimestamp < nearestPost.observationsTimestamp) {
+      nearestPost = r;
+    }
+  }
+  const fmt = (r) => {
+    if (!r) return "none";
+    const delta = r.observationsTimestamp - endTs;
+    const sign = delta >= 0 ? "+" : "";
+    return `${r.epoch}/${r.round}@${sign}${delta}s`;
+  };
+  return `nearest pre=${fmt(nearestPre)}, post=${fmt(nearestPost)}`;
+}
+
+function isUnsupportedRpcMethodError(err) {
+  if (!err) return false;
+  if (err.code === -32601) return true;
+  const msg = String(err.message || err);
+  return /-32601|method not found|unknown method|not supported|unsupported method|getTransactionsForAddress.*not available/i.test(
+    msg
+  );
+}
+
+async function callTransactionsForAddress(connection, ocr2State, options) {
+  const addrStr = typeof ocr2State === "string" ? ocr2State : ocr2State.toBase58();
+  const hasCustomFn = typeof connection.getTransactionsForAddress === "function";
+  const hasRpcRequest = typeof connection._rpcRequest === "function";
+  if (!hasCustomFn && !hasRpcRequest) {
+    return { supported: false, data: [], paginationToken: null };
+  }
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      if (hasCustomFn) {
+        const res = await connection.getTransactionsForAddress(ocr2State, options);
+        return {
+          supported: true,
+          data: Array.isArray(res?.data) ? res.data : [],
+          paginationToken: res?.paginationToken || null,
+        };
+      }
+      const rpcRes = await connection._rpcRequest("getTransactionsForAddress", [addrStr, options]);
+      if (rpcRes && rpcRes.error) {
+        if (isUnsupportedRpcMethodError(rpcRes.error)) {
+          return { supported: false, data: [], paginationToken: null };
+        }
+        const err = new Error(
+          `getTransactionsForAddress: ${rpcRes.error.code ?? ""} ${rpcRes.error.message ?? JSON.stringify(rpcRes.error)}`.trim()
+        );
+        err.code = rpcRes.error.code;
+        throw err;
+      }
+      const result = rpcRes?.result;
+      return {
+        supported: true,
+        data: Array.isArray(result?.data) ? result.data : [],
+        paginationToken: result?.paginationToken || null,
+      };
+    } catch (err) {
+      if (isUnsupportedRpcMethodError(err)) {
+        return { supported: false, data: [], paginationToken: null };
+      }
+      if (attempt === 2) throw err;
+      await pause(400 * (attempt + 1));
+    }
+  }
+  return { supported: false, data: [], paginationToken: null };
 }
 
 async function fetchTxBatch(connection, signatures) {
@@ -468,20 +596,48 @@ async function fetchTxBatch(connection, signatures) {
 async function collectSignaturesAround(connection, ocr2State, minTime) {
   const all = [];
   let before;
+  let pages = 0;
+  let reachedTarget = false;
+  let hitPageLimit = false;
+  let newestBlockTime = null;
+  let oldestBlockTime = null;
+
   for (let page = 0; page < MAX_SIGNATURE_PAGES; page += 1) {
+    pages += 1;
     const batch = await connection.getSignaturesForAddress(
       ocr2State,
       { limit: SIGNATURES_PER_PAGE, before },
       "confirmed"
     );
     if (!batch.length) break;
+    for (const item of batch) {
+      if (item.blockTime != null) {
+        if (newestBlockTime === null || item.blockTime > newestBlockTime) newestBlockTime = item.blockTime;
+        if (oldestBlockTime === null || item.blockTime < oldestBlockTime) oldestBlockTime = item.blockTime;
+      }
+    }
     all.push(...batch);
     const oldest = batch[batch.length - 1];
-    if (oldest.blockTime != null && oldest.blockTime < minTime) break;
+    if (oldest.blockTime != null && oldest.blockTime < minTime) {
+      reachedTarget = true;
+      break;
+    }
     if (batch.length < SIGNATURES_PER_PAGE) break;
+    if (page + 1 >= MAX_SIGNATURE_PAGES) {
+      hitPageLimit = true;
+      break;
+    }
     before = oldest.signature;
     await pause(80);
   }
+  all.meta = {
+    pages,
+    signatureCount: all.length,
+    newestBlockTime,
+    oldestBlockTime,
+    reachedTarget,
+    hitPageLimit,
+  };
   return all;
 }
 
@@ -506,18 +662,180 @@ function pickStraddlingPair(reports, endTs, rMax, snapshot) {
   return null;
 }
 
+async function findStraddlingReportsByTimeWindow(connection, ocr2State, endTs, snapshot, state) {
+  const byEpochRound = new Map();
+  const collected = [];
+  const seenSigs = new Set();
+  const stats = {
+    pages: 0,
+    txCount: 0,
+    windowStart: null,
+    windowEnd: null,
+    truncated: false,
+  };
+
+  const recordBounds = (gte, lte) => {
+    stats.windowStart = stats.windowStart === null ? gte : Math.min(stats.windowStart, gte);
+    stats.windowEnd = stats.windowEnd === null ? lte : Math.max(stats.windowEnd, lte);
+  };
+
+  const absorbFullTx = (tx) => {
+    const sig = tx?.transaction?.signatures?.[0] || null;
+    if (sig && seenSigs.has(sig)) return;
+    if (sig) seenSigs.add(sig);
+    stats.txCount += 1;
+    const txSucceeded = !tx?.meta?.err;
+    for (const ixData of extractOcr2Instructions(tx)) {
+      const parsed = parseOcr2Transmit(ixData, state.latestConfigDigest, state.f);
+      if (!parsed) continue;
+      parsed.pushSignature = sig;
+      parsed.txSucceeded = txSucceeded;
+      const id = `${parsed.epoch}:${parsed.round}`;
+      const existing = byEpochRound.get(id);
+      if (!existing) {
+        byEpochRound.set(id, parsed);
+        collected.push(parsed);
+      } else if (!existing.txSucceeded && txSucceeded && sig) {
+        existing.pushSignature = sig;
+        existing.txSucceeded = true;
+      }
+    }
+  };
+
+  const scanRange = async (gte, lte, sortOrder, maxPages = TIME_WINDOW_MAX_PAGES_PER_PASS) => {
+    if (gte > lte) return { supported: true, hit: null };
+    let paginationToken;
+    let passPages = 0;
+    while (passPages < maxPages) {
+      passPages += 1;
+      const res = await callTransactionsForAddress(connection, ocr2State, {
+        transactionDetails: "full",
+        encoding: "json",
+        maxSupportedTransactionVersion: 0,
+        commitment: "confirmed",
+        sortOrder,
+        limit: TIME_WINDOW_PAGE_LIMIT,
+        ...(paginationToken ? { paginationToken } : {}),
+        filters: { blockTime: { gte, lte } },
+      });
+      if (!res.supported) return { supported: false, hit: null };
+      stats.pages += 1;
+      recordBounds(gte, lte);
+
+      for (const tx of res.data) {
+        absorbFullTx(tx);
+      }
+      const hit = pickStraddlingPair(collected, endTs, state.rMax, snapshot);
+      if (hit) return { supported: true, hit };
+
+      const nextToken = res.paginationToken;
+      if (!nextToken) break;
+      if (nextToken === paginationToken && res.data.length === 0) break;
+      if (passPages >= maxPages) {
+        stats.truncated = true;
+        break;
+      }
+      paginationToken = nextToken;
+      await pause(60);
+    }
+    return { supported: true, hit: null };
+  };
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const capUpper = (target) => Math.min(target, Math.max(endTs + TIME_WINDOW_FOCUS_SEC, nowSec + 15));
+
+  // Pass 1a: tight 60s window anchored directly on endTs (hits normal cases in 1-2 RPC calls)
+  const p1a = await scanRange(endTs - TIME_WINDOW_FOCUS_SEC, capUpper(endTs + TIME_WINDOW_FOCUS_SEC), "asc");
+  if (!p1a.supported) return { supported: false, hit: null };
+  if (p1a.hit) return { supported: true, hit: p1a.hit };
+
+  // Pass 1b: expand to [-120s, +120s] around endTs (outward from expiry)
+  const p1bPre = await scanRange(endTs - TIME_WINDOW_TIGHT_SEC, endTs - TIME_WINDOW_FOCUS_SEC - 1, "desc");
+  if (p1bPre.hit) return { supported: true, hit: p1bPre.hit };
+  const tightPostEnd = capUpper(endTs + TIME_WINDOW_TIGHT_SEC);
+  if (tightPostEnd > endTs + TIME_WINDOW_FOCUS_SEC) {
+    const p1bPost = await scanRange(endTs + TIME_WINDOW_FOCUS_SEC + 1, tightPostEnd, "asc");
+    if (p1bPost.hit) return { supported: true, hit: p1bPost.hit };
+  }
+
+  // Pass 2: if pre or post is still missing (feed outage/pause), expand outward to [-900s, +3600s]
+  if (!collected.some((r) => r.observationsTimestamp < endTs)) {
+    const p2Pre = await scanRange(endTs - TIME_WINDOW_WIDE_PRE_SEC, endTs - TIME_WINDOW_TIGHT_SEC - 1, "desc");
+    if (p2Pre.hit) return { supported: true, hit: p2Pre.hit };
+  }
+  if (!collected.some((r) => r.observationsTimestamp >= endTs)) {
+    const widePostEnd = capUpper(endTs + TIME_WINDOW_WIDE_POST_SEC);
+    if (widePostEnd > endTs + TIME_WINDOW_TIGHT_SEC) {
+      const p2Post = await scanRange(endTs + TIME_WINDOW_TIGHT_SEC + 1, widePostEnd, "asc");
+      if (p2Post.hit) return { supported: true, hit: p2Post.hit };
+    }
+  }
+
+  const preCount = collected.filter((r) => r.observationsTimestamp < endTs).length;
+  const postCount = collected.filter((r) => r.observationsTimestamp >= endTs).length;
+  const winStart = stats.windowStart ?? endTs - TIME_WINDOW_FOCUS_SEC;
+  const winEnd = stats.windowEnd ?? endTs + TIME_WINDOW_FOCUS_SEC;
+  const spanDesc = formatDurationSec(winEnd - winStart);
+  const truncNote = stats.truncated ? ", truncated at page cap" : "";
+  const snapCount = snapshot && Array.isArray(snapshot.entries) ? snapshot.entries.length : 0;
+  const searchSummary = `searched anchored window [${fmtIso(winStart)}..${fmtIso(winEnd)}] (${spanDesc} span, ${stats.txCount} txs across ${stats.pages} pages${truncNote}; ${describeNearestReports(collected, endTs)}, snapshotEntries=${snapCount})`;
+
+  if (postCount === 0) {
+    throw new Error(`No post-expiry OCR2 report found for endTs=${endTs} (${fmtIso(endTs)}): ${searchSummary}`);
+  }
+  if (preCount === 0) {
+    throw new Error(`No pre-expiry OCR2 report found for endTs=${endTs} (${fmtIso(endTs)}): ${searchSummary}`);
+  }
+  throw new Error(
+    `Could not find an adjacent or snapshot-certified OCR2 report pair straddling endTs=${endTs} (${fmtIso(endTs)}): ${searchSummary}`
+  );
+}
+
 async function findStraddlingReports(connection, ocr2State, endTs, snapshot) {
   const stateInfo = await connection.getAccountInfo(ocr2State, "confirmed");
   if (!stateInfo) throw new Error(`OCR2 state account not found: ${ocr2State.toBase58()}`);
   const state = parseOcr2State(Buffer.from(stateInfo.data));
 
-  const lookbackStart = endTs - 900;
+  // Primary path: expiry-anchored time-window search (works for markets expired >24h ago)
+  const anchored = await findStraddlingReportsByTimeWindow(connection, ocr2State, endTs, snapshot, state);
+  if (anchored.supported) return anchored.hit;
+
+  // Fallback path for standard Solana RPCs that do not implement getTransactionsForAddress
+  const lookbackStart = endTs - TIME_WINDOW_WIDE_PRE_SEC;
   const sigs = await collectSignaturesAround(connection, ocr2State, lookbackStart);
-  if (!sigs.length) throw new Error("No OCR2 transactions found in RPC history window");
+  const meta = sigs.meta || {
+    pages: 0,
+    signatureCount: sigs.length,
+    newestBlockTime: null,
+    oldestBlockTime: null,
+    reachedTarget: false,
+    hitPageLimit: false,
+  };
+  if (!sigs.length) {
+    throw new Error(
+      `No OCR2 transactions returned by RPC signature history for ${ocr2State.toBase58()} (endTs=${endTs} [${fmtIso(endTs)}], scanned 0 signatures across ${meta.pages} page(s))`
+    );
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const refTip = meta.newestBlockTime ?? nowSec;
+  const lookbackSec = meta.oldestBlockTime != null ? Math.max(0, refTip - meta.oldestBlockTime) : null;
+  const lookbackLabel =
+    meta.oldestBlockTime != null
+      ? `lookback ${formatDurationSec(lookbackSec)} back to ${fmtIso(meta.oldestBlockTime)}`
+      : "blockTime unavailable";
+
+  if (meta.hitPageLimit && meta.oldestBlockTime != null && meta.oldestBlockTime > endTs) {
+    const gapSec = meta.oldestBlockTime - endTs;
+    throw new Error(
+      `RPC signature history scan reached its limit (${meta.pages} pages, ${meta.signatureCount} signatures, ${lookbackLabel}) before reaching market expiry endTs=${endTs} (${fmtIso(endTs)}, still ${formatDurationSec(gapSec)} older); reports may exist earlier on-chain (use an RPC supporting getTransactionsForAddress)`
+    );
+  }
 
   const sigToReport = new Map();
   const seenKey = new Set();
   const collected = [];
+  let inspectedTxs = 0;
 
   const absorbTxs = async (list) => {
     for (let i = 0; i < list.length; i += TX_BATCH_SIZE) {
@@ -527,6 +845,7 @@ async function findStraddlingReports(connection, ocr2State, endTs, snapshot) {
         connection,
         chunk.map((c) => c.signature)
       );
+      inspectedTxs += chunk.length;
       txs.forEach((tx, idx) => {
         const sig = chunk[idx].signature;
         for (const ixData of extractOcr2Instructions(tx)) {
@@ -549,7 +868,11 @@ async function findStraddlingReports(connection, ocr2State, endTs, snapshot) {
   };
 
   const tight = sigs
-    .filter((s) => s.blockTime == null || (s.blockTime >= endTs - 120 && s.blockTime <= endTs + 120))
+    .filter(
+      (s) =>
+        s.blockTime == null ||
+        (s.blockTime >= endTs - TIME_WINDOW_TIGHT_SEC && s.blockTime <= endTs + TIME_WINDOW_TIGHT_SEC)
+    )
     .sort((a, b) => Math.abs((a.blockTime ?? endTs) - endTs) - Math.abs((b.blockTime ?? endTs) - endTs));
   const hitTight = await absorbTxs(tight);
   if (hitTight) return hitTight;
@@ -559,7 +882,8 @@ async function findStraddlingReports(connection, ocr2State, endTs, snapshot) {
     .filter(
       (s) =>
         !tightSet.has(s.signature) &&
-        (s.blockTime == null || (s.blockTime >= endTs - 900 && s.blockTime <= endTs + 3600))
+        (s.blockTime == null ||
+          (s.blockTime >= endTs - TIME_WINDOW_WIDE_PRE_SEC && s.blockTime <= endTs + TIME_WINDOW_WIDE_POST_SEC))
     )
     .sort((a, b) => Math.abs((a.blockTime ?? endTs) - endTs) - Math.abs((b.blockTime ?? endTs) - endTs))
     .slice(0, 64);
@@ -568,9 +892,18 @@ async function findStraddlingReports(connection, ocr2State, endTs, snapshot) {
 
   const hasPre = collected.some((r) => r.observationsTimestamp < endTs);
   const hasPost = collected.some((r) => r.observationsTimestamp >= endTs);
-  if (!hasPost) throw new Error("No post-expiry Chainlink OCR2 report found in RPC history");
-  if (!hasPre) throw new Error("No pre-expiry Chainlink OCR2 report found in RPC history");
-  throw new Error("Could not find an adjacent or snapshot-certified OCR2 report pair straddling expiry");
+  const snapCount = snapshot && Array.isArray(snapshot.entries) ? snapshot.entries.length : 0;
+  const fallbackSummary = `scanned ${meta.signatureCount} signatures across ${meta.pages} page(s) (${lookbackLabel}; ${inspectedTxs} txs inspected, ${describeNearestReports(collected, endTs)}, snapshotEntries=${snapCount})`;
+
+  if (!hasPost) {
+    throw new Error(`No post-expiry OCR2 report found for endTs=${endTs} (${fmtIso(endTs)}): ${fallbackSummary}`);
+  }
+  if (!hasPre) {
+    throw new Error(`No pre-expiry OCR2 report found for endTs=${endTs} (${fmtIso(endTs)}): ${fallbackSummary}`);
+  }
+  throw new Error(
+    `Could not find an adjacent or snapshot-certified OCR2 report pair straddling endTs=${endTs} (${fmtIso(endTs)}): ${fallbackSummary}`
+  );
 }
 
 function formatPrice(rawMedian, decimals) {
@@ -1339,9 +1672,13 @@ module.exports = {
   MARKET_ACCOUNT_SIZE,
   MARKET_ACCOUNT_SIZE_V2,
   decodeMarket,
+  decodeMarketSnapshot,
   parseOcr2Transmit,
   areReportsAdjacent,
   pickStraddlingPair,
+  extractOcr2Instructions,
+  findStraddlingReports,
+  formatDurationSec,
   shouldRecordSnapshot,
   recordExpirySnapshots,
   createSnapshotCoordinator,

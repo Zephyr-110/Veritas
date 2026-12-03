@@ -13,6 +13,9 @@ const {
   acquireWatchSlot,
   sendAndConfirmResolveTx,
   runWatch,
+  findStraddlingReports,
+  extractOcr2Instructions,
+  formatDurationSec,
   SELF_SETTLE_SLOT_PREFIX,
   WATCH_SLOT_PREFIX,
   DEFAULT_SELF_SETTLE_SLOTS,
@@ -486,4 +489,213 @@ test("index-markets caps signature pagination at MAX_SIGNATURE_PAGES (20)", asyn
   });
   assert.deepEqual(pushes, {});
   assert.equal(pushPages, MAX_SIGNATURE_PAGES);
+});
+
+function buildSyntheticOcr2State(digest, { f = 1, rMax = 6 } = {}) {
+  const buf = Buffer.alloc(6920);
+  buf.set([216, 146, 107, 94, 104, 75, 182, 177], 0);
+  buf[272] = f;
+  digest.copy(buf, 320);
+  const offchainCfg = Buffer.from([0x30, rMax]);
+  offchainCfg.copy(buf, 376);
+  buf.writeBigUInt64LE(BigInt(offchainCfg.length), 376 + 4096);
+  return buf;
+}
+
+function buildSyntheticTransmit(digest, { epoch, round, ts, median = 100_00000000n, f = 1 }) {
+  const raw = Buffer.alloc(1 + 96 + 61 + (f + 1) * 65);
+  digest.copy(raw, 1);
+  raw.writeUInt32BE(epoch, 1 + 59);
+  raw[1 + 63] = round;
+  const reportOff = 1 + 96;
+  raw.writeUInt32BE(ts, reportOff);
+  raw[reportOff + 4] = f + 3;
+  raw.writeBigInt64BE(median >> 64n, reportOff + 37);
+  raw.writeBigUInt64BE(BigInt.asUintN(64, median), reportOff + 45);
+  return raw;
+}
+
+function makeRawJsonOcr2Tx(sig, rawBytes, { blockTime, err = null, inner = false } = {}) {
+  const { utils } = require("@coral-xyz/anchor");
+  const encoded = utils.bytes.bs58.encode(rawBytes);
+  const ocr2Pid = "cjg3oHmg9uuPsP8D6g29NWvhySJkdYdAo9D25PRbKXJ";
+  return {
+    slot: 500_000_000,
+    blockTime,
+    transaction: {
+      signatures: [sig],
+      message: {
+        accountKeys: [ocr2Pid, "11111111111111111111111111111111"],
+        instructions: inner ? [] : [{ programIdIndex: 0, accounts: [1], data: encoded }],
+      },
+    },
+    meta: {
+      err,
+      innerInstructions: inner
+        ? [{ index: 0, instructions: [{ programIdIndex: 0, accounts: [1], data: encoded }] }]
+        : [],
+    },
+  };
+}
+
+test("findStraddlingReports uses expiry-anchored getTransactionsForAddress across multiple pages for >24h expired markets", async () => {
+  const digest = Buffer.alloc(32, 7);
+  const ocr2StatePk = Keypair.generate().publicKey;
+  const stateData = buildSyntheticOcr2State(digest, { f: 1, rMax: 6 });
+  // Market expired 40 hours ago
+  const endTs = Math.floor(Date.now() / 1000) - 40 * 3600;
+  const preRaw = buildSyntheticTransmit(digest, { epoch: 7200000, round: 6, ts: endTs - 3 });
+  const postRaw = buildSyntheticTransmit(digest, { epoch: 7200001, round: 1, ts: endTs + 2 });
+
+  const calls = [];
+  const conn = {
+    getAccountInfo: async () => ({ data: stateData }),
+    getSignaturesForAddress: () => assert.fail("must not fall back to getSignaturesForAddress when anchored lookup succeeds"),
+    _rpcRequest: async (method, params) => {
+      assert.equal(method, "getTransactionsForAddress");
+      const [addr, opts] = params;
+      assert.equal(addr, ocr2StatePk.toBase58());
+      calls.push(opts);
+      // Simulate Helius returning < limit items on page 1 with a paginationToken for page 2
+      if (!opts.paginationToken) {
+        return {
+          result: {
+            data: [makeRawJsonOcr2Tx("sig-pre-failed", preRaw, { blockTime: endTs - 2, err: { Custom: 6003 } })],
+            paginationToken: "page-2-token",
+          },
+        };
+      }
+      return {
+        result: {
+          data: [
+            makeRawJsonOcr2Tx("sig-pre-ok", preRaw, { blockTime: endTs - 2, err: null }),
+            makeRawJsonOcr2Tx("sig-post-ok", postRaw, { blockTime: endTs + 3, err: null, inner: true }),
+          ],
+          paginationToken: null,
+        },
+      };
+    },
+  };
+
+  const found = await findStraddlingReports(conn, ocr2StatePk, endTs, null);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].filters.blockTime.gte, endTs - 30);
+  assert.equal(calls[0].filters.blockTime.lte, endTs + 30);
+  assert.equal(found.pre.epoch, 7200000);
+  assert.equal(found.pre.round, 6);
+  assert.equal(found.pre.pushSignature, "sig-pre-ok");
+  assert.equal(found.post.epoch, 7200001);
+  assert.equal(found.post.round, 1);
+  assert.equal(found.post.pushSignature, "sig-post-ok");
+  assert.equal(found.adjacent, true);
+});
+
+test("findStraddlingReports expands outward to wide anchored window when post report is delayed >120s", async () => {
+  const digest = Buffer.alloc(32, 9);
+  const ocr2StatePk = Keypair.generate().publicKey;
+  const stateData = buildSyntheticOcr2State(digest, { f: 1, rMax: 6 });
+  const endTs = Math.floor(Date.now() / 1000) - 30 * 3600;
+  const preRaw = buildSyntheticTransmit(digest, { epoch: 7201000, round: 3, ts: endTs - 4 });
+  const postRaw = buildSyntheticTransmit(digest, { epoch: 7201000, round: 4, ts: endTs + 300 });
+
+  const windows = [];
+  const conn = {
+    getAccountInfo: async () => ({ data: stateData }),
+    _rpcRequest: async (_method, [, opts]) => {
+      const { gte, lte } = opts.filters.blockTime;
+      windows.push([gte - endTs, lte - endTs, opts.sortOrder]);
+      const txs = [];
+      if (gte <= endTs - 4 && lte >= endTs - 4) {
+        txs.push(makeRawJsonOcr2Tx("sig-pre", preRaw, { blockTime: endTs - 4 }));
+      }
+      if (gte <= endTs + 300 && lte >= endTs + 300) {
+        txs.push(makeRawJsonOcr2Tx("sig-post", postRaw, { blockTime: endTs + 300 }));
+      }
+      return { result: { data: txs, paginationToken: null } };
+    },
+  };
+
+  const found = await findStraddlingReports(conn, ocr2StatePk, endTs, null);
+  assert.equal(found.pre.round, 3);
+  assert.equal(found.post.round, 4);
+  assert.equal(found.post.observationsTimestamp, endTs + 300);
+  assert.ok(windows.some(([a, b]) => a === 121 && b === 3600));
+});
+
+test("findStraddlingReports reports searched window and nearest pre/post on unwitnessed epoch gap instead of misleading history error", async () => {
+  const digest = Buffer.alloc(32, 3);
+  const ocr2StatePk = Keypair.generate().publicKey;
+  const stateData = buildSyntheticOcr2State(digest, { f: 1, rMax: 6 });
+  const endTs = Math.floor(Date.now() / 1000) - 35 * 3600;
+  const preRaw = buildSyntheticTransmit(digest, { epoch: 7244008, round: 6, ts: endTs - 2 });
+  // Epoch 7244009 skipped completely
+  const postRaw = buildSyntheticTransmit(digest, { epoch: 7244010, round: 1, ts: endTs + 9 });
+
+  const conn = {
+    getAccountInfo: async () => ({ data: stateData }),
+    _rpcRequest: async (_method, [, opts]) => {
+      const { gte, lte } = opts.filters.blockTime;
+      const txs = [];
+      if (gte <= endTs - 2 && lte >= endTs - 2) {
+        txs.push(makeRawJsonOcr2Tx("sig-pre", preRaw, { blockTime: endTs - 1 }));
+      }
+      if (gte <= endTs + 10 && lte >= endTs + 10) {
+        txs.push(makeRawJsonOcr2Tx("sig-post", postRaw, { blockTime: endTs + 10 }));
+      }
+      return { result: { data: txs, paginationToken: null } };
+    },
+  };
+
+  await assert.rejects(
+    () => findStraddlingReports(conn, ocr2StatePk, endTs, { entries: [] }),
+    (err) => {
+      assert.match(err.message, /searched anchored window/i);
+      assert.match(err.message, /4\.0m span/);
+      assert.match(err.message, /nearest pre=7244008\/6@-2s, post=7244010\/1@\+9s/);
+      assert.doesNotMatch(err.message, /No post-expiry Chainlink OCR2 report found in RPC history/);
+      return true;
+    }
+  );
+});
+
+test("findStraddlingReports falls back cleanly on -32601 and reports actual lookback duration when signature scan stops before expiry", async () => {
+  const digest = Buffer.alloc(32, 5);
+  const ocr2StatePk = Keypair.generate().publicKey;
+  const stateData = buildSyntheticOcr2State(digest, { f: 1, rMax: 6 });
+  const nowSec = Math.floor(Date.now() / 1000);
+  const endTs = nowSec - 30 * 3600; // 30h ago
+  let pageCount = 0;
+
+  const conn = {
+    getAccountInfo: async () => ({ data: stateData }),
+    _rpcRequest: async () => ({ error: { code: -32601, message: "Method not found" } }),
+    getSignaturesForAddress: async (_addr, opts) => {
+      pageCount += 1;
+      const limit = opts.limit || 500;
+      // Each page covers ~1000s (so 20 pages cover ~5.56h, never reaching 30h ago)
+      const baseTs = nowSec - (pageCount - 1) * 1000;
+      return Array.from({ length: limit }, (_, i) => ({
+        signature: `sig-${pageCount}-${i}`,
+        blockTime: baseTs - Math.floor((i * 1000) / limit),
+        err: null,
+      }));
+    },
+  };
+
+  await assert.rejects(
+    () => findStraddlingReports(conn, ocr2StatePk, endTs, null),
+    (err) => {
+      assert.equal(pageCount, 20);
+      assert.match(err.message, /20 pages, 10000 signatures/);
+      assert.match(err.message, /lookback 5\.6h/);
+      assert.match(err.message, /before reaching market expiry/);
+      assert.match(err.message, /still 24\.\dh older/);
+      assert.doesNotMatch(err.message, /No post-expiry Chainlink OCR2 report found in RPC history/);
+      return true;
+    }
+  );
+  assert.equal(formatDurationSec(45), "45s");
+  assert.equal(formatDurationSec(600), "10.0m");
+  assert.equal(formatDurationSec(19800), "5.5h");
+  assert.deepEqual(extractOcr2Instructions(null), []);
 });
