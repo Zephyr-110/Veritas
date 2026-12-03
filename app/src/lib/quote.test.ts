@@ -3,6 +3,7 @@ import { SERVICE_FEE_BPS, FEE_DENOMINATOR } from "@/lib/constants";
 import {
   quoteSwapOut,
   quoteBet,
+  quoteExitToCollateral,
   quoteAddLiquidity,
   quoteWithdrawLiquidity,
   impliedYesPrice,
@@ -377,6 +378,67 @@ describe("quote", () => {
         feeIn: 0n,
         feeOut: 0n,
       });
+    });
+
+    it("quoteExitToCollateral 精确求解最优 swapAmount、满足 YES/NO 对称且往返无套利", () => {
+      const lEff = 250_000_000;
+      const p50 = pmAmmReservesFromPrice(0.5, lEff);
+      const x50 = BigInt(Math.round(p50.yes));
+      const y50 = BigInt(Math.round(p50.no));
+
+      // Zero / 1-atom inputs return zero safely
+      expect(quoteExitToCollateral(x50, y50, 0n, "yes", lEff, 50).collateralOut).toBe(0n);
+      expect(quoteExitToCollateral(x50, y50, 1n, "yes", lEff, 50).collateralOut).toBe(0n);
+
+      // Symmetric at P=0.5
+      const qYes = quoteExitToCollateral(x50, y50, 5_000_000n, "yes", lEff, 50);
+      const qNo = quoteExitToCollateral(x50, y50, 5_000_000n, "no", lEff, 50);
+      expect(qYes.swapAmount).toBeGreaterThan(0n);
+      expect(qYes.swapAmount).toBeLessThan(5_000_000n);
+      expect(qYes.collateralOut).toBe(qNo.collateralOut);
+      expect(qYes.leftoverIn).toBeLessThanOrEqual(2n);
+      expect(qYes.feeIn).toBeGreaterThan(0n);
+      expect(qYes.feeOut).toBeGreaterThan(0n);
+
+      // Skewed P=0.80 vs P=0.20 symmetry: selling YES at 0.80 == selling NO at 0.20
+      const p80 = pmAmmReservesFromPrice(0.8, lEff);
+      const p20 = pmAmmReservesFromPrice(0.2, lEff);
+      const exitYes80 = quoteExitToCollateral(
+        BigInt(Math.round(p80.yes)),
+        BigInt(Math.round(p80.no)),
+        5_000_000n,
+        "yes",
+        lEff,
+        150
+      );
+      const exitNo20 = quoteExitToCollateral(
+        BigInt(Math.round(p20.yes)),
+        BigInt(Math.round(p20.no)),
+        5_000_000n,
+        "no",
+        lEff,
+        150
+      );
+      expect(Math.abs(Number(exitYes80.collateralOut - exitNo20.collateralOut))).toBeLessThanOrEqual(2);
+      expect(exitYes80.collateralOut).toBeGreaterThan(3_500_000n); // ~0.80 * 5 = 4 USDT
+
+      // Roundtrip bet -> exit strictly loses fees (no arbitrage)
+      const bet = pmAmmQuoteBet(Number(x50), Number(y50), lEff, 10_000_000, "yes", 50);
+      const exitAfterBet = quoteExitToCollateral(
+        BigInt(Math.round(bet.postYes)),
+        BigInt(Math.round(bet.postNo)),
+        bet.totalOut,
+        "yes",
+        lEff,
+        50
+      );
+      expect(exitAfterBet.collateralOut).toBeLessThan(10_000_000n);
+      expect(exitAfterBet.collateralOut).toBeGreaterThan(9_850_000n);
+
+      // Oversized dump past Z=±6 rejects with errors.invalidPrice
+      expect(() =>
+        quoteExitToCollateral(x50, y50, 5_000_000_000n, "yes", lEff, 50)
+      ).toThrow("errors.invalidPrice");
     });
   });
 });

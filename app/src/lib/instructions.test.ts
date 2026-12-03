@@ -21,6 +21,7 @@ import {
   ixAddLiquidity,
   ixBurnAccount,
   ixCreateMarket,
+  ixExitToCollateral,
   ixGetCollateral,
   ixGetLiquidity,
   ixMergeToken,
@@ -451,6 +452,59 @@ describe("LP 指令", () => {
       "noTokenAta",
       "tokenProgram",
     ]);
+  });
+
+  it("ixExitToCollateral：tokenType 遵循目标方语义，只补抵押品 ATA，tokenAta 自动绑定持仓侧", async () => {
+    const market = makeMarket();
+    const { program, calls } = makeProgram();
+
+    // Selling YES -> contract tokenType = "no" -> tokenAta must be user's yesMint ATA
+    const ixsYes = await ixExitToCollateral(program, market, USER, {
+      amountIn: 5_000_000n,
+      swapAmount: 2_500_000n,
+      tokenType: "no",
+      minOut: 2_400_000n,
+    });
+    expect(ixsYes).toHaveLength(3); // CU + collateral ATA + 主指令（不建对侧 token ATA）
+    expectCuLimit(ixsYes[0], 800_000);
+    expectAtaCreate(ixsYes[1], USER, COLLATERAL_MINT, TOKEN_PROGRAM_ID);
+
+    const callYes = calls[0];
+    expect(callYes.method).toBe("exitToCollateral");
+    const argsYes = asRecord(callYes.args);
+    expect(asBnString(argsYes.amountIn)).toBe("5000000");
+    expect(asBnString(argsYes.swapAmount)).toBe("2500000");
+    expect(asBnString(argsYes.minOut)).toBe("2400000");
+    expect(argsYes.tokenType).toEqual({ no: {} });
+    assertKey(callYes.accounts.tokenAta, ataOf(market.pdas.yesMint, USER, TOKEN_PROGRAM_ID));
+    assertKey(callYes.accounts.collateralAta, ataOf(COLLATERAL_MINT, USER, TOKEN_PROGRAM_ID));
+    expectAccountNames(callYes, [
+      "signer",
+      "market",
+      "collateralAta",
+      "collateralMint",
+      "collateralVault",
+      "yesMint",
+      "noMint",
+      "tokenAta",
+      "yesPool",
+      "noPool",
+      "clock",
+      "associatedTokenProgram",
+      "tokenProgram",
+      "systemProgram",
+    ]);
+
+    // Selling NO -> contract tokenType = "yes" -> tokenAta must be user's noMint ATA
+    await ixExitToCollateral(program, market, USER, {
+      amountIn: 4_000_000n,
+      swapAmount: 2_000_000n,
+      tokenType: "yes",
+      minOut: 1_900_000n,
+    });
+    const callNo = calls[1];
+    expect(asRecord(callNo.args).tokenType).toEqual({ yes: {} });
+    assertKey(callNo.accounts.tokenAta, ataOf(market.pdas.noMint, USER, TOKEN_PROGRAM_ID));
   });
 });
 

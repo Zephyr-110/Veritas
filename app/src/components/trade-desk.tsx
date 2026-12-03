@@ -13,9 +13,10 @@ import {
   currentMarketFeeBps,
   pmAmmAccrue,
   quoteBet,
+  quoteExitToCollateral,
   quoteSwapDetail,
 } from "@/lib/quote";
-import { ixSwap, ixUserBetOn } from "@/lib/instructions";
+import { ixExitToCollateral, ixSwap, ixUserBetOn } from "@/lib/instructions";
 import { marketPhase, type MarketView, type UserPosition } from "@/lib/markets";
 import { useProgram } from "@/hooks/use-program";
 import { useNow } from "@/hooks/use-now";
@@ -87,7 +88,7 @@ export function TradeDesk({
     ? walletBalance.data!.usdtDecimals
     : market.decimals;
 
-  const [tab, setTab] = useState<"bet" | "swap">("bet");
+  const [tab, setTab] = useState<"bet" | "sell" | "swap">("bet");
   const [side, setSide] = useState<Side>(initialSide ?? "yes");
   const [amount, setAmount] = useState("2");
   const [slippage, setSlippage] = useState(DEFAULT_SLIPPAGE_BPS);
@@ -120,7 +121,7 @@ export function TradeDesk({
 
   const liveFeeBps = currentMarketFeeBps(market, now > 0 ? now : market.lastAccrualTs);
   const feeText =
-    tab === "bet"
+    tab === "bet" || tab === "sell"
       ? t("trade.feeSingleLeg", { leg: (liveFeeBps / 100).toFixed(2) })
       : t("market.feeValue", {
           leg: (liveFeeBps / 100).toFixed(2),
@@ -152,6 +153,39 @@ export function TradeDesk({
   const avgCents =
     betQuote.totalOut > 0n && parsed.value > 0n ? (Number(parsed.value) / Number(betQuote.totalOut)) * 100 : null;
   const impactPct = avgCents != null && curSideCents > 0 ? (avgCents / curSideCents - 1) * 100 : null;
+  let sellQuote: {
+    swapAmount: bigint;
+    collateralOut: bigint;
+    leftoverIn: bigint;
+    feeIn: bigint;
+    feeOut: bigint;
+  } = {
+    swapAmount: 0n,
+    collateralOut: 0n,
+    leftoverIn: 0n,
+    feeIn: 0n,
+    feeOut: 0n,
+  };
+  let sellQuoteError: string | null = null;
+  try {
+    sellQuote = quoteExitToCollateral(effYes, effNo, parsed.value, side, effL, liveFeeBps);
+  } catch (err) {
+    sellQuoteError = err instanceof Error ? err.message : "errors.invalidPrice";
+  }
+  const sellInPrice = side === "yes" ? clampedYesPrice : 1 - clampedYesPrice;
+  const sellOutPrice = side === "yes" ? 1 - clampedYesPrice : clampedYesPrice;
+  const sellFeeUsdtAtoms = BigInt(
+    Math.max(
+      0,
+      Math.round(Number(sellQuote.feeIn) * sellInPrice + Number(sellQuote.feeOut) * sellOutPrice)
+    )
+  );
+  const sellAvgCents =
+    sellQuote.collateralOut > 0n && parsed.value > 0n
+      ? (Number(sellQuote.collateralOut) / Number(parsed.value)) * 100
+      : null;
+  const sellImpactPct =
+    sellAvgCents != null && curSideCents > 0 ? (1 - sellAvgCents / curSideCents) * 100 : null;
   let swapQuote: { amountOut: bigint; feeIn: bigint; feeOut: bigint } = {
     amountOut: 0n,
     feeIn: 0n,
@@ -170,19 +204,28 @@ export function TradeDesk({
     swapQuoteError = err instanceof Error ? err.message : "errors.invalidPrice";
   }
   const swapOut = swapQuote.amountOut;
-  const activeQuoteError = tab === "bet" ? betQuoteError : swapQuoteError;
+  const activeQuoteError =
+    tab === "bet" ? betQuoteError : tab === "sell" ? sellQuoteError : swapQuoteError;
   const hasSwapFee = swapQuote.feeIn > 0n || swapQuote.feeOut > 0n;
   const showFeeEstimate =
     parsed.value > 0n &&
     !activeQuoteError &&
-    (tab === "bet" ? betFeeUsdtAtoms > 0n : hasSwapFee);
-  const sellBalance = side === "yes" ? position.no : position.yes;
+    (tab === "bet" ? betFeeUsdtAtoms > 0n : tab === "sell" ? sellFeeUsdtAtoms > 0n : hasSwapFee);
   const sideLabel = side === "yes" ? t("common.yes") : t("common.no");
   const otherLabel = side === "yes" ? t("common.no") : t("common.yes");
+  const sellBalance =
+    tab === "sell"
+      ? side === "yes"
+        ? position.yes
+        : position.no
+      : side === "yes"
+        ? position.no
+        : position.yes;
+  const sellBalanceLabel = tab === "sell" ? sideLabel : otherLabel;
 
   const sandboxSwapBlocked = isSandbox && tab === "swap";
-  const swapBalanceLoading = !sim && !sandboxSwapBlocked && positionLoading;
-  const swapBalanceError = !sim && !sandboxSwapBlocked && !positionLoading && positionError;
+  const tokenBalanceLoading = !sim && !sandboxSwapBlocked && positionLoading;
+  const tokenBalanceError = !sim && !sandboxSwapBlocked && !positionLoading && positionError;
 
   const disabledReasonKey: { key: string; vars?: Record<string, string | number> } | null = !phase.live
     ? { key: "tradeDisable.ended" }
@@ -194,23 +237,25 @@ export function TradeDesk({
           ? { key: "tradeDisable.enter" }
           : activeQuoteError
             ? { key: activeQuoteError }
-            : sim
-              ? null
-              : tab === "bet" && collateralLoading
-                ? { key: "tradeDisable.balanceLoading" }
-                : tab === "bet" && collateralError
-                  ? { key: "tradeDisable.balanceError" }
-                  : tab === "bet" && parsed.value > effectiveCollateral
-                    ? { key: "tradeDisable.noCollateral", vars: { symbol: COLLATERAL_SYMBOL } }
-                    : tab === "swap" && swapBalanceLoading
-                      ? { key: "tradeDisable.balanceLoading" }
-                      : tab === "swap" && swapBalanceError
-                        ? { key: "tradeDisable.balanceError" }
-                        : tab === "swap" && parsed.value > sellBalance
-                          ? { key: "tradeDisable.noShares", vars: { side: otherLabel } }
-                          : !program
-                            ? { key: "errors.badAddress" }
-                            : null;
+            : tab === "sell" && (sellQuote.swapAmount <= 0n || sellQuote.collateralOut <= 0n)
+              ? { key: "tradeDisable.invalid" }
+              : sim
+                ? null
+                : tab === "bet" && collateralLoading
+                  ? { key: "tradeDisable.balanceLoading" }
+                  : tab === "bet" && collateralError
+                    ? { key: "tradeDisable.balanceError" }
+                    : tab === "bet" && parsed.value > effectiveCollateral
+                      ? { key: "tradeDisable.noCollateral", vars: { symbol: COLLATERAL_SYMBOL } }
+                      : tab !== "bet" && tokenBalanceLoading
+                        ? { key: "tradeDisable.balanceLoading" }
+                        : tab !== "bet" && tokenBalanceError
+                          ? { key: "tradeDisable.balanceError" }
+                          : tab !== "bet" && parsed.value > sellBalance
+                            ? { key: "tradeDisable.noShares", vars: { side: sellBalanceLabel } }
+                            : !program
+                              ? { key: "errors.badAddress" }
+                              : null;
 
   const submit = async () => {
     if (sim || sandboxSwapBlocked) {
@@ -232,6 +277,25 @@ export function TradeDesk({
       } else if (realPublicKey) {
         await run(label, build, toastMeta);
       }
+    } else if (tab === "sell") {
+      const label = side === "yes" ? t("tx.sellYes") : t("tx.sellNo");
+      const toastMeta = { marketAddress: market.address.toBase58(), action: "exit" };
+      // Contract `token_type` is the internal swap target side (aligned with swap/user_bet_on):
+      // selling YES swaps Yes -> No (tokenType = "no"); selling NO swaps No -> Yes (tokenType = "yes").
+      const swapTarget: Side = side === "yes" ? "no" : "yes";
+      const minOut = applySlippage(sellQuote.collateralOut, slippage);
+      const build = () =>
+        ixExitToCollateral(program, market, effectivePublicKey, {
+          amountIn: parsed.value,
+          swapAmount: sellQuote.swapAmount,
+          tokenType: swapTarget,
+          minOut: minOut > 0n ? minOut : 1n,
+        });
+      if (isSandbox) {
+        await runSandbox(label, build, toastMeta);
+      } else if (realPublicKey) {
+        await run(label, build, toastMeta);
+      }
     } else if (realPublicKey) {
       await run(
         side === "yes" ? t("tx.switchYes") : t("tx.switchNo"),
@@ -246,20 +310,29 @@ export function TradeDesk({
     }
   };
 
-  const outShares = tab === "bet" ? betQuote.totalOut : swapOut;
+  const outShares = tab === "bet" ? betQuote.totalOut : tab === "sell" ? sellQuote.collateralOut : swapOut;
+  const outSymbol = tab === "sell" ? COLLATERAL_SYMBOL : sideLabel;
   const submitLabelKey = sim
     ? tab === "bet"
       ? side === "yes"
         ? "trade.simSubmitBuyYes"
         : "trade.simSubmitBuyNo"
-      : "trade.simSubmitSwap"
+      : tab === "sell"
+        ? side === "yes"
+          ? "trade.simSubmitSellYes"
+          : "trade.simSubmitSellNo"
+        : "trade.simSubmitSwap"
     : sandboxSwapBlocked
       ? "trade.sandboxSwapCta"
       : tab === "bet"
         ? side === "yes"
           ? "trade.buyYes"
           : "trade.buyNo"
-        : "trade.switch";
+        : tab === "sell"
+          ? side === "yes"
+            ? "trade.sellYes"
+            : "trade.sellNo"
+          : "trade.switch";
 
   const content = (
     <>
@@ -294,6 +367,7 @@ export function TradeDesk({
         onChange={setTab}
         options={[
           { value: "bet", label: <StableText k="trade.confirm" align="center" /> },
+          { value: "sell", label: <StableText k="trade.sell" align="center" /> },
           { value: "swap", label: <StableText k="trade.switch" align="center" /> },
         ]}
       />
@@ -303,13 +377,13 @@ export function TradeDesk({
         options={[
           {
             value: "yes",
-            label: <StableText k="trade.buyYes" align="center" />,
+            label: <StableText k={tab === "sell" ? "trade.sellYes" : "trade.buyYes"} align="center" />,
             color: "var(--yes-soft)",
             activeText: "text-[var(--yes)]",
           },
           {
             value: "no",
-            label: <StableText k="trade.buyNo" align="center" />,
+            label: <StableText k={tab === "sell" ? "trade.sellNo" : "trade.buyNo"} align="center" />,
             color: "var(--no-soft)",
             activeText: "text-[var(--no)]",
           },
@@ -326,7 +400,7 @@ export function TradeDesk({
           block
         />
       </p>
-      <Field label={<StableText k="trade.youPay" />}>
+      <Field label={<StableText k={tab === "sell" ? "trade.sell" : "trade.youPay"} />}>
         <TextInput
           inputMode="decimal"
           value={amount}
@@ -390,11 +464,11 @@ export function TradeDesk({
                 ) : null}
               </span>
             )
-          ) : swapBalanceLoading ? (
+          ) : tokenBalanceLoading ? (
             <span data-testid="trade-balance-loading" className="text-zinc-400">
               <StableText k="common.balanceLoading" align="end" />
             </span>
-          ) : swapBalanceError ? (
+          ) : tokenBalanceError ? (
             <span
               data-testid="trade-balance-error"
               className="inline-flex items-center gap-2 text-[var(--warn)]"
@@ -412,7 +486,7 @@ export function TradeDesk({
             </span>
           ) : (
             <span
-              key={maskAmount(formatFixed(sellBalance, market.decimals, 2), hideBalances, otherLabel)}
+              key={maskAmount(formatFixed(sellBalance, market.decimals, 2), hideBalances, sellBalanceLabel)}
               className="pop-num num"
             >
               <StableText
@@ -421,7 +495,7 @@ export function TradeDesk({
                   amount: maskAmount(
                     formatFixed(sellBalance, market.decimals, 2),
                     hideBalances,
-                    otherLabel
+                    sellBalanceLabel
                   ),
                 }}
                 align="end"
@@ -474,7 +548,7 @@ export function TradeDesk({
             type="button"
             disabled={
               (tab === "bet" && !collateralReady) ||
-              (tab === "swap" && (swapBalanceLoading || swapBalanceError))
+              (tab !== "bet" && (tokenBalanceLoading || tokenBalanceError))
             }
             className="border border-[var(--hair)] px-3 py-1 text-xs text-zinc-400 transition hover:border-[var(--line)] hover:text-white active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
             onClick={() =>
@@ -494,15 +568,20 @@ export function TradeDesk({
       <div className="stack-2 text-sm">
         <Kv
           k={<StableText k={sim ? "trade.simYouGet" : "trade.youGet"} />}
-          v={<PopNum text={`${formatFixed(outShares, market.decimals, 2)} ${sideLabel}`} />}
+          v={<PopNum text={`${formatFixed(outShares, market.decimals, 2)} ${outSymbol}`} />}
         />
         {tab === "bet" && betQuote.totalOut > 0n && parsed.value > 0n ? (
           <Kv
             k={<StableText k={sim ? "trade.simAvgPrice" : "trade.avgPrice"} />}
             v={<PopNum text={formatCents(Number(parsed.value) / Number(betQuote.totalOut))} />}
           />
+        ) : tab === "sell" && sellQuote.collateralOut > 0n && parsed.value > 0n ? (
+          <Kv
+            k={<StableText k={sim ? "trade.simAvgPrice" : "trade.avgPrice"} />}
+            v={<PopNum text={formatCents(Number(sellQuote.collateralOut) / Number(parsed.value))} />}
+          />
         ) : null}
-        {sim && outShares > 0n ? (
+        {sim && tab !== "sell" && outShares > 0n ? (
           <Kv
             k={<StableText k="trade.simPayout" />}
             v={<PopNum text={money(outShares, market.decimals)} />}
@@ -515,11 +594,14 @@ export function TradeDesk({
           />
           {showFeeEstimate ? (
             <div className="num text-right text-xs text-zinc-400" data-testid="trade-fee-estimate">
-              {tab === "bet" ? (
+              {tab === "bet" || tab === "sell" ? (
                 <StableText
                   k="trade.feeEstimate"
                   vars={{
-                    amount: formatFeeAmount(betFeeUsdtAtoms, market.decimals),
+                    amount: formatFeeAmount(
+                      tab === "bet" ? betFeeUsdtAtoms : sellFeeUsdtAtoms,
+                      market.decimals
+                    ),
                     symbol: COLLATERAL_SYMBOL,
                   }}
                   align="end"
@@ -551,6 +633,11 @@ export function TradeDesk({
             </div>
           ) : null}
         </div>
+        {tab === "sell" ? (
+          <p className="text-xs leading-5 text-zinc-500">
+            <StableText k="trade.sellHint" vars={{ symbol: COLLATERAL_SYMBOL }} block />
+          </p>
+        ) : null}
         {tab === "swap" ? (
           <p className="text-xs leading-5 text-zinc-500">
             <StableText k="trade.swapHint" block />
@@ -559,6 +646,11 @@ export function TradeDesk({
         {tab === "bet" && impactPct != null && impactPct > 10 ? (
           <p className="text-xs leading-5 text-[var(--warn)]">
             <StableText k="trade.impactWarn" vars={{ pct: Math.round(impactPct) }} block />
+          </p>
+        ) : null}
+        {tab === "sell" && sellImpactPct != null && sellImpactPct > 10 ? (
+          <p className="text-xs leading-5 text-[var(--warn)]">
+            <StableText k="trade.sellImpactWarn" vars={{ pct: Math.round(sellImpactPct) }} block />
           </p>
         ) : null}
       </div>

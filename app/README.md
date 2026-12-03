@@ -17,7 +17,7 @@ Protocol mechanics and on-chain constants are documented in the [root README](..
 - **Direct Chainlink Store Reads**: Live oracle prices are read and subscribed directly from Chainlink Store `Transmissions` accounts over Solana RPC, displaying per-print freshness via `PriceAge`.
 - **Automated OCR2 Settlement Discovery**: When settling an expired market, `resolve.ts` performs a two-pass scan (`±120s` tight window, then `[-900s, +3600s]` wide fallback) over `ocr2_state` signatures to find straddling `transmit` payloads, automatically checking round adjacency (`r_max`) or `MarketSnapshot` certification.
 - **Full Lifecycle Desks**:
-  - `TradeDesk` — Buy YES/NO (`user_bet_on`), outcome swap (`swap`), live pm-AMM quotes, slippage protection, and shallow-pool price impact warnings.
+  - `TradeDesk` — Buy YES/NO (`user_bet_on`), early exit to collateral (`exit_to_collateral`), outcome swap (`swap`), live pm-AMM quotes, slippage protection, and shallow-pool price impact warnings.
   - `LpDesk` — Add/withdraw liquidity (`add_liquidity` / `get_liquidity`), pending accrued token estimates, and post-expiry LP exit.
   - `SettleDesk` — Complete-set merging (`merge_token`), `±10s` expiry snapshot capture (`take_snapshot`), permissionless settlement (`resolve_market`), 48h timeout voiding (`void_market`), even-sized void refunds (`get_collateral`), and 30-day creator cleanup (`burn_account`).
 - **Zero-Shift Bilingual UI (`EN` / `中文`)**: `StableText` overlays the active and reserve translations in a `1×1` CSS Grid cell so switching languages never shifts surrounding layout or numerals.
@@ -71,13 +71,13 @@ npm run test:coverage      # Run all suites with v8 coverage report & threshold 
 npm run test:watch         # Watch mode for local development
 ```
 
-### Coverage Overview (510 Tests + 4 Opt-In Devnet Checks; plus 6 `scripts/` `node --test` Suites)
+### Coverage Overview (519 Tests + 4 Opt-In Devnet Checks; plus 6 `scripts/` `node --test` Suites)
 
 | Area | What Is Verified |
 | :--- | :--- |
 | **Chainlink OCR2 Goldens** | Real captured devnet `State`, `Transmissions`, and `transmit` payloads (`chainlink.test.ts`), two-pass straddling report discovery, `r_max` epoch rollover, and `MarketSnapshot` certification (`resolve.test.ts`). |
 | **Codecs & Fixed-Point Math** | Borsh account decoders (`Market`, `LpPosition`, `MarketSnapshot`), variable-length `Option<MarketOutcome>` layout shift trap, and 5,000-sample `I80F48` rational precision checks (`codec.test.ts`). |
-| **Instructions & PDAs** | PDA determinism (`pdas.test.ts`), all 11 instruction builders including Token-2022 ATA derivation and `hasSnapshot` handling (`instructions.test.ts`), and RPC account aggregation (`markets.test.ts`). The on-chain program intentionally restricts market collateral to standard SPL Token mints; the client instruction builder's Token-2022 ATA derivation compatibility operates at a separate layer and does not conflict. |
+| **Instructions & PDAs** | PDA determinism (`pdas.test.ts`), all 12 instruction builders including Token-2022 ATA derivation and `hasSnapshot` handling (`instructions.test.ts`), and RPC account aggregation (`markets.test.ts`). The on-chain program intentionally restricts market collateral to standard SPL Token mints; the client instruction builder's Token-2022 ATA derivation compatibility operates at a separate layer and does not conflict. |
 | **Domain Helpers & i18n** | pm-AMM quoting & slippage (`quote.test.ts`), 36 Anchor error mappings (`errors.test.ts`), time-window boundary flips (`markets.test.ts`), display formatting (`display.test.ts`, `format.test.ts`, `feeds.test.ts`), candle windows (`chart.test.ts`), and EN/ZH key parity (`store.test.ts`). |
 | **UI & Desk Components** | `TradeDesk`, `LpDesk`, `SettleDesk`, `MarketCard`, and core `ui` primitives (`*.test.tsx`). |
 

@@ -110,6 +110,27 @@ const idl = {
       args: [{ name: "param", type: { defined: { name: "CreateMarketParams" } } }],
     },
     {
+      name: "exit_to_collateral",
+      discriminator: disc("global", "exit_to_collateral"),
+      accounts: [
+        { name: "signer", writable: true, signer: true },
+        { name: "market", writable: true, ...marketPdaFromId() },
+        { name: "collateral_ata", writable: true, ...ataPda("signer", "collateral_mint") },
+        { name: "collateral_mint" },
+        { name: "collateral_vault", writable: true, ...pda([seed("collateral_vault"), accPath("market")]) },
+        { name: "yes_mint", writable: true, ...pda([seed("yes_mint"), accPath("market")]) },
+        { name: "no_mint", writable: true, ...pda([seed("no_mint"), accPath("market")]) },
+        { name: "token_ata", writable: true },
+        { name: "yes_pool", writable: true, ...pda([seed("yes_pool"), accPath("market")]) },
+        { name: "no_pool", writable: true, ...pda([seed("no_pool"), accPath("market")]) },
+        { name: "clock", address: CLOCK },
+        { name: "associated_token_program" },
+        { name: "token_program" },
+        { name: "system_program", address: SYSTEM_PROG },
+      ],
+      args: [{ name: "param", type: { defined: { name: "ExitToCollateralParams" } } }],
+    },
+    {
       name: "get_collateral",
       discriminator: disc("global", "get_collateral"),
       accounts: [
@@ -302,6 +323,18 @@ const idl = {
         fields: [
           { name: "epoch", type: "u32" },
           { name: "round", type: "u8" },
+        ],
+      },
+    },
+    {
+      name: "ExitToCollateralParams",
+      type: {
+        kind: "struct",
+        fields: [
+          { name: "min_out", type: "u64" },
+          { name: "amount_in", type: "u64" },
+          { name: "swap_amount", type: "u64" },
+          { name: "token_type", type: { defined: { name: "MarketOutcome" } } },
         ],
       },
     },

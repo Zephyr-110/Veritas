@@ -245,6 +245,47 @@ export async function ixMergeToken(
   ];
 }
 
+export async function ixExitToCollateral(
+  program: Program<PredictionMarket>,
+  market: MarketView,
+  user: PublicKey,
+  args: { amountIn: bigint; swapAmount: bigint; tokenType: Side; minOut: bigint }
+): Promise<TransactionInstruction[]> {
+  const tp = market.tokenProgram;
+  // Contract convention matches swap/user_bet_on: `tokenType` is the internal swap target side.
+  // tokenType === "yes" -> user holds NO (No -> Yes + merge); tokenType === "no" -> user holds YES (Yes -> No + merge).
+  const heldMint = args.tokenType === "yes" ? market.pdas.noMint : market.pdas.yesMint;
+  const ix = await program.methods
+    .exitToCollateral({
+      minOut: toBn(args.minOut),
+      amountIn: toBn(args.amountIn),
+      swapAmount: toBn(args.swapAmount),
+      tokenType: sideToChain(args.tokenType),
+    })
+    .accountsPartial({
+      signer: user,
+      market: market.address,
+      collateralAta: ataOf(market.collateralMint, user, tp),
+      collateralMint: market.collateralMint,
+      collateralVault: market.pdas.collateralVault,
+      yesMint: market.pdas.yesMint,
+      noMint: market.pdas.noMint,
+      tokenAta: ataOf(heldMint, user, tp),
+      yesPool: market.pdas.yesPool,
+      noPool: market.pdas.noPool,
+      clock: SYSVAR_CLOCK_PUBKEY,
+      associatedTokenProgram: ASSOCIATED_PROGRAM,
+      tokenProgram: tp,
+      systemProgram: SystemProgram.programId,
+    })
+    .instruction();
+  return [
+    cuIx(),
+    ensureAtaIx(user, market.collateralMint, tp, user),
+    ix,
+  ];
+}
+
 export async function ixResolveMarket(
   program: Program<PredictionMarket>,
   market: MarketView,

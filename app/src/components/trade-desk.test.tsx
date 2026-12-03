@@ -3,7 +3,14 @@ import { act, render, screen, cleanup, fireEvent, waitFor } from "@testing-libra
 import userEvent from "@testing-library/user-event";
 import { PublicKey } from "@solana/web3.js";
 import type { MarketView, UserPosition } from "@/lib/markets";
-import { applySlippage, pmAmmReservesFromPrice, quoteBet, quoteSwapDetail, quoteSwapOut } from "@/lib/quote";
+import {
+  applySlippage,
+  pmAmmReservesFromPrice,
+  quoteBet,
+  quoteExitToCollateral,
+  quoteSwapDetail,
+  quoteSwapOut,
+} from "@/lib/quote";
 import { DEFAULT_COLLATERAL_MINT, DEFAULT_SLIPPAGE_BPS } from "@/lib/constants";
 import { formatFixed } from "@/lib/format";
 
@@ -41,8 +48,9 @@ vi.mock("@/hooks/use-program", () => ({
 // 指令构造器单独有 instructions.test.ts 的参数级测试；这里只验证
 // TradeDesk 传给它的金额/方向/minOut 是否正确。
 const ixBet = vi.hoisted(() => vi.fn());
+const ixExit = vi.hoisted(() => vi.fn());
 const ixSwap = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/instructions", () => ({ ixUserBetOn: ixBet, ixSwap }));
+vi.mock("@/lib/instructions", () => ({ ixUserBetOn: ixBet, ixExitToCollateral: ixExit, ixSwap }));
 
 vi.mock("@/components/faucet-claim", () => ({
   FaucetClaimButton: () => <button type="button">faucet</button>,
@@ -152,6 +160,8 @@ beforeEach(() => {
   walletBalanceState.refetch.mockReset();
   ixBet.mockReset();
   ixBet.mockResolvedValue([]);
+  ixExit.mockReset();
+  ixExit.mockResolvedValue([]);
   ixSwap.mockReset();
   ixSwap.mockResolvedValue([]);
   run.mockReset();
@@ -666,5 +676,64 @@ describe("TradeDesk 手续费估算与余额口径", () => {
     expect(screen.getByText("Balance 589959.46 USDT")).toBeInTheDocument();
     expect(submitBtn()).toBeEnabled();
     expect(submitBtn()).toHaveTextContent("Buy YES");
+  });
+
+  it("Sell tab：卖出 YES/NO 正确映射合约 tokenType（目标方），计算 swapAmount 与滑点 minOut", async () => {
+    wallet.publicKey = new PublicKey(Buffer.alloc(32, 9));
+    const market = makeMarket({ reserveYes: 100_000_000n, reserveNo: 100_000_000n });
+    render(
+      <LocaleProvider>
+        <TradeDesk
+          market={market}
+          position={makePosition({ yes: 6_000_000n, no: 4_000_000n })}
+        />
+      </LocaleProvider>
+    );
+
+    // Switch to Sell tab
+    await userEvent.click(screen.getByRole("button", { name: "Sell" }));
+    expect(screen.getByText("Balance 6.00 YES")).toBeInTheDocument();
+
+    // Default amount is 2 YES -> selling YES must pass tokenType: "no" (swap Yes -> No)
+    const expectedYes = quoteExitToCollateral(
+      market.reserveYes,
+      market.reserveNo,
+      2_000_000n,
+      "yes"
+    );
+    expect(submitBtn()).toBeEnabled();
+    expect(submitBtn()).toHaveTextContent("Sell YES");
+
+    await userEvent.click(submitBtn());
+    await waitFor(() => expect(ixExit).toHaveBeenCalledTimes(1));
+    expect(ixExit).toHaveBeenCalledWith({}, market, wallet.publicKey, {
+      amountIn: 2_000_000n,
+      swapAmount: expectedYes.swapAmount,
+      tokenType: "no",
+      minOut: applySlippage(expectedYes.collateralOut, DEFAULT_SLIPPAGE_BPS),
+    });
+
+    // Switch side to Sell NO -> selling NO must pass tokenType: "yes" (swap No -> Yes)
+    await userEvent.click(screen.getAllByRole("button", { name: "Sell NO" })[0]);
+    expect(screen.getByText("Balance 4.00 NO")).toBeInTheDocument();
+    const expectedNo = quoteExitToCollateral(
+      market.reserveYes,
+      market.reserveNo,
+      2_000_000n,
+      "no"
+    );
+    await userEvent.click(submitBtn());
+    await waitFor(() => expect(ixExit).toHaveBeenCalledTimes(2));
+    expect(ixExit).toHaveBeenLastCalledWith({}, market, wallet.publicKey, {
+      amountIn: 2_000_000n,
+      swapAmount: expectedNo.swapAmount,
+      tokenType: "yes",
+      minOut: applySlippage(expectedNo.collateralOut, DEFAULT_SLIPPAGE_BPS),
+    });
+
+    // Exceeding held NO balance disables submit with Insufficient NO
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "5" } });
+    expect(submitBtn()).toBeDisabled();
+    expect(submitBtn()).toHaveTextContent("Insufficient NO");
   });
 });

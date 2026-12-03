@@ -89,6 +89,7 @@ vi.mock("next/link", () => ({
 }));
 
 const ixUserBetOn = vi.hoisted(() => vi.fn());
+const ixExitToCollateral = vi.hoisted(() => vi.fn());
 const ixSwap = vi.hoisted(() => vi.fn());
 const ixGetCollateral = vi.hoisted(() => vi.fn());
 const ixAddLiquidity = vi.hoisted(() => vi.fn());
@@ -96,6 +97,7 @@ const ixGetLiquidity = vi.hoisted(() => vi.fn());
 const ixResolveMarket = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/instructions", () => ({
   ixUserBetOn,
+  ixExitToCollateral,
   ixSwap,
   ixGetCollateral,
   ixAddLiquidity,
@@ -219,6 +221,7 @@ beforeEach(() => {
   realRun.mockReset();
   openWalletModal.mockReset();
   ixUserBetOn.mockReset().mockResolvedValue([]);
+  ixExitToCollateral.mockReset().mockResolvedValue([]);
   ixSwap.mockReset().mockResolvedValue([]);
   ixGetCollateral.mockReset().mockResolvedValue([]);
   ixAddLiquidity.mockReset().mockResolvedValue([]);
@@ -241,7 +244,7 @@ describe("Sandbox desks & header integration", () => {
     const market = makeMarket();
     render(
       <LocaleProvider>
-        <TradeDesk market={market} position={makePosition()} />
+        <TradeDesk market={market} position={makePosition({ yes: 5_000_000n })} />
       </LocaleProvider>
     );
 
@@ -256,6 +259,20 @@ describe("Sandbox desks & header integration", () => {
     expect(ixUserBetOn).toHaveBeenCalledWith({}, market, SANDBOX_KEY, expect.objectContaining({
       collateralAmount: 2_000_000n,
       tokenType: "yes",
+    }));
+    expect(realRun).not.toHaveBeenCalled();
+
+    // Switch to Sell tab: allowed directly in sandbox via runSandbox (full buy -> sell loop)
+    await userEvent.click(screen.getByRole("button", { name: "Sell" }));
+    const sellBtns = screen.getAllByRole("button");
+    const sellSubmit = sellBtns[sellBtns.length - 1];
+    expect(sellSubmit).toBeEnabled();
+    expect(sellSubmit).toHaveTextContent("Sell YES");
+    await userEvent.click(sellSubmit);
+    await waitFor(() => expect(guestMock.runSandbox).toHaveBeenCalledTimes(2));
+    expect(ixExitToCollateral).toHaveBeenCalledWith({}, market, SANDBOX_KEY, expect.objectContaining({
+      amountIn: 2_000_000n,
+      tokenType: "no",
     }));
     expect(realRun).not.toHaveBeenCalled();
 

@@ -70,7 +70,7 @@ Traders and LPs have **30 days** (`CLAIM_WINDOW`) after `finish_ts` to redeem to
 create_market (creates Market + MarketSnapshot PDAs, binds OCR2 State)
       │
       ▼
-    Open ──── user_bet_on / swap / add_liquidity / get_liquidity / merge_token
+    Open ──── user_bet_on / exit_to_collateral / swap / add_liquidity / get_liquidity / merge_token
       │
       ├── (end_ts - 10s, end_ts + 10s) ──► take_snapshot (records up to 16 feed landings)
       │
@@ -95,6 +95,7 @@ create_market (creates Market + MarketSnapshot PDAs, binds OCR2 State)
 | :--- | :--- | :--- |
 | `create_market` | Anyone | Open a market, bind an allowlisted OCR2 `State`, allocate `MarketSnapshot`, and seed initial LP liquidity (`> 1` collateral). |
 | `user_bet_on` | Anyone | Deposit collateral, mint a complete YES/NO pair, and swap the unwanted side into the target outcome. |
+| `exit_to_collateral` | Anyone | Swap part of a single-side YES or NO position into the opposite side and atomically merge paired tokens back to collateral 1:1. |
 | `swap` | Anyone | Trade YES ↔ NO directly against the pm-AMM pool. |
 | `add_liquidity` | Anyone | Deposit collateral as a complete set and receive pro-rata LP shares. |
 | `get_liquidity` | LP | Withdraw pro-rata pool reserves plus accrued pending YES/NO balances; full exit closes `LpPosition`. |
@@ -142,7 +143,7 @@ create_market (creates Market + MarketSnapshot PDAs, binds OCR2 State)
 Veritas/
 ├── programs/prediction_market/
 │   ├── src/
-│   │   ├── lib.rs                 # Anchor program entrypoints (11 instructions)
+│   │   ├── lib.rs                 # Anchor program entrypoints (12 instructions)
 │   │   ├── constants.rs           # Windows, fees, and ALLOWED_FEEDS table
 │   │   ├── entity.rs              # Market, LpPosition, MarketSnapshot, Snapshot, EpochRound
 │   │   ├── state.rs               # MarketStatus & MarketOutcome enums
@@ -179,10 +180,10 @@ Requires **Rust 1.89.0**, **Solana CLI (`cargo-build-sbf`)**, **Anchor**, and **
 # Build the SBF program binary (required by LiteSVM tests)
 cargo build-sbf --arch v0
 
-# Run the full contract test net (lib math + spec_scenarios + econ_settlement + ocr2_settle)
+# Run the full contract test net (lib math + spec_scenarios + econ_settlement + ocr2_settle + exit_to_collateral)
 npm test
 # equivalent to:
-cargo test -p prediction_market --lib --test spec_scenarios --test econ_settlement --test ocr2_settle -- --test-threads=1
+cargo test -p prediction_market --lib --test spec_scenarios --test econ_settlement --test ocr2_settle --test exit_to_collateral -- --test-threads=1
 
 # Run math unit tests only (no .so build required)
 cargo test --manifest-path programs/prediction_market/Cargo.toml --lib
@@ -200,7 +201,7 @@ cp .env.example .env.local   # optional; defaults target Solana Devnet
 npm run dev                  # start Next.js dev server on http://localhost:3000
 npm run typecheck            # TypeScript check (tsc --noEmit)
 npm run lint                 # ESLint check (eslint .)
-npm run test:coverage        # Run all Vitest suites (510 tests + 4 opt-in devnet checks) with v8 coverage gates
+npm run test:coverage        # Run all Vitest suites (519 tests + 4 opt-in devnet checks) with v8 coverage gates
 ```
 
 From the repository root, `scripts/` also includes **6 `node --test` suites** (`scripts/settle.test.js`, `scripts/db.test.js`, and `scripts/sandbox/*.test.js`).
@@ -211,7 +212,7 @@ The client IDL under `app/src/idl/` is generated via `npm run gen-idl` (from `ap
 
 ### 3. Continuous Integration
 
-- [`.github/workflows/contract-tests.yml`](.github/workflows/contract-tests.yml) — Builds the SBF binary (`release.anza.xyz/stable`) and executes the full Cargo + LiteSVM test net (`--lib`, `spec_scenarios`, `econ_settlement`, `ocr2_settle`).
+- [`.github/workflows/contract-tests.yml`](.github/workflows/contract-tests.yml) — Builds the SBF binary (`release.anza.xyz/stable`) and executes the full Cargo + LiteSVM test net (`--lib`, `spec_scenarios`, `econ_settlement`, `ocr2_settle`, `exit_to_collateral`).
 - [`.github/workflows/frontend-tests.yml`](.github/workflows/frontend-tests.yml) — Runs on Node 24 with `npm run typecheck`, `npm run lint`, `npm run test:coverage` with enforced coverage gates, plus the 6 `node --test` script suites.
 
 ---

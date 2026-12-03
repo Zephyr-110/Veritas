@@ -220,10 +220,9 @@ export function pmAmmAccrue(
     const lNew = l0 * Math.sqrt(tRemNew);
 
     if (tRemNew < tRemOld && lOld > 0) {
-      const p = Math.min(Math.max(normalCdf((y - x) / lOld), PRICE_LO), PRICE_HI);
-      const scaled = pmAmmReservesFromPrice(p, lNew);
-      x = Math.min(x, scaled.yes);
-      y = Math.min(y, scaled.no);
+      const scale = Math.sqrt(tRemNew / tRemOld);
+      x = Math.min(x, x * scale);
+      y = Math.min(y, y * scale);
     }
     return {
       reserveYes: x,
@@ -355,6 +354,114 @@ export function quoteBet(
     totalOut: collateralAmount + detail.amountOut,
     feeIn: detail.feeIn,
     feeOut: detail.feeOut,
+  };
+}
+
+/**
+ * Quote exiting a single-side outcome position directly into collateral via `exit_to_collateral`.
+ * `sellSide` is the token the user currently holds and sells (`"yes"` -> contract `tokenType = "no"`,
+ * `"no"` -> contract `tokenType = "yes"`). Solves the optimal integer `swapAmount` in `[1, amountIn - 1]`
+ * such that `swapOut(swapAmount) ≈ amountIn - swapAmount`, matching on-chain `swap + merge`.
+ */
+export function quoteExitToCollateral(
+  yesReserve: bigint,
+  noReserve: bigint,
+  amountIn: bigint,
+  sellSide: Side,
+  lEff?: number,
+  feeBps = Number(SERVICE_FEE_BPS)
+): {
+  swapAmount: bigint;
+  collateralOut: bigint;
+  leftoverIn: bigint;
+  feeIn: bigint;
+  feeOut: bigint;
+} {
+  const zero = {
+    swapAmount: 0n,
+    collateralOut: 0n,
+    leftoverIn: amountIn > 0n ? amountIn : 0n,
+    feeIn: 0n,
+    feeOut: 0n,
+  };
+  if (yesReserve <= 0n || noReserve <= 0n || amountIn <= 1n) {
+    return zero;
+  }
+
+  const inputPool = sellSide === "yes" ? yesReserve : noReserve;
+  const outputPool = sellSide === "yes" ? noReserve : yesReserve;
+
+  let hi = amountIn - 1n;
+  if (lEff != null && Number.isFinite(lEff) && lEff > 0) {
+    const netFactor = (10000 - feeBps) / 10000;
+    if (netFactor <= 0) throw new Error("errors.math");
+    const maxNewInput = gY(Z_SEARCH_MAX) * lEff;
+    const maxNetIn = maxNewInput - Number(inputPool);
+    if (!Number.isFinite(maxNetIn) || maxNetIn <= 0) {
+      throw new Error("errors.invalidPrice");
+    }
+    // Keep strictly inside the `[-6, 6]` solver domain
+    const maxSwapIn = BigInt(Math.floor(maxNetIn / netFactor));
+    if (maxSwapIn < 1n) {
+      throw new Error("errors.invalidPrice");
+    }
+    if (maxSwapIn < hi) {
+      const boundDetail = quoteSwapDetail(outputPool, inputPool, maxSwapIn, lEff, feeBps);
+      if (boundDetail.amountOut < amountIn - maxSwapIn) {
+        throw new Error("errors.invalidPrice");
+      }
+      hi = maxSwapIn;
+    }
+  }
+
+  let lo = 1n;
+  while (lo < hi) {
+    const mid = lo + (hi - lo) / 2n;
+    const detail = quoteSwapDetail(outputPool, inputPool, mid, lEff, feeBps);
+    const kept = amountIn - mid;
+    if (detail.amountOut < kept) {
+      lo = mid + 1n;
+    } else {
+      hi = mid;
+    }
+  }
+
+  const evaluate = (swapAmt: bigint) => {
+    const detail = quoteSwapDetail(outputPool, inputPool, swapAmt, lEff, feeBps);
+    const kept = amountIn - swapAmt;
+    const collateralOut = kept < detail.amountOut ? kept : detail.amountOut;
+    const leftoverIn = kept > collateralOut ? kept - collateralOut : 0n;
+    return {
+      swapAmount: swapAmt,
+      collateralOut,
+      leftoverIn,
+      feeIn: detail.feeIn,
+      feeOut: detail.feeOut,
+      swapOut: detail.amountOut,
+      kept,
+    };
+  };
+
+  let best = evaluate(lo);
+  if (lo > 1n) {
+    const alt = evaluate(lo - 1n);
+    // Prefer higher collateralOut; on a tie, prefer `swapOut <= kept` so dust stays in user's ATA
+    if (
+      alt.collateralOut > best.collateralOut ||
+      (alt.collateralOut === best.collateralOut &&
+        alt.swapOut <= alt.kept &&
+        best.swapOut > best.kept)
+    ) {
+      best = alt;
+    }
+  }
+
+  return {
+    swapAmount: best.swapAmount,
+    collateralOut: best.collateralOut,
+    leftoverIn: best.leftoverIn,
+    feeIn: best.feeIn,
+    feeOut: best.feeOut,
   };
 }
 
