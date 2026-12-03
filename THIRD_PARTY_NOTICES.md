@@ -1,6 +1,6 @@
-The pm-AMM math modules (programs/prediction_market/src/pm_math.rs and lut.rs)
-incorporate code from the pm-amm project
-(https://github.com/sparkfun-labs/pm-amm):
+The pm-AMM math modules (programs/prediction_market/src/math/pm_math.rs and
+programs/prediction_market/src/math/lut.rs) incorporate code from the pm-amm
+project (https://github.com/sparkfun-labs/pm-amm):
 
 Copyright (c) 2026 MattDgn
 

@@ -24,8 +24,17 @@ test("filters by creator and status, respects both finishTs layouts and continue
   const now = 1800000000;
   const cutoff = now - 30 * 86400;
   const cfg = { programId, maxPerRun: 20, walletPath: path.join(os.tmpdir(), owner.publicKey.toBase58() + ".json") };
+  const isolatedDbPath = path.join(os.tmpdir(), `veritas-sa-isolated-${process.pid}-${Date.now()}.db`);
+  const prevDbEnv = process.env.VERITAS_DB_PATH;
   fs.writeFileSync(cfg.walletPath, JSON.stringify([...owner.secretKey]), { flag: "wx" });
-  t.after(() => fs.unlinkSync(cfg.walletPath));
+  process.env.VERITAS_DB_PATH = isolatedDbPath;
+  t.after(() => {
+    if (prevDbEnv === undefined) delete process.env.VERITAS_DB_PATH;
+    else process.env.VERITAS_DB_PATH = prevDbEnv;
+    for (const f of [cfg.walletPath, isolatedDbPath, `${isolatedDbPath}-wal`, `${isolatedDbPath}-shm`]) {
+      if (fs.existsSync(f)) fs.unlinkSync(f);
+    }
+  });
   t.mock.method(Date, "now", () => now * 1000);
   const account = (i, withWinner, finish) => {
     const data = Buffer.alloc(409);

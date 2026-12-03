@@ -80,6 +80,7 @@ data/*.db-shm
 # Misc
 .vscode-test/
 .history/
+programs/prediction_market/tests/accrual_verify.rs
 
 # Python
 **/__pycache__/
