@@ -5,7 +5,12 @@ import path from "node:path";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { DEFAULT_PROGRAM_ID, MARKET_SNAPSHOT_DISCRIMINATOR } from "@/lib/constants";
+import {
+  DEFAULT_PROGRAM_ID,
+  MARKET_ACCOUNT_SIZE_V2,
+  MARKET_DISCRIMINATOR,
+  MARKET_SNAPSHOT_DISCRIMINATOR,
+} from "@/lib/constants";
 import { FEEDS } from "@/lib/feeds";
 
 const fetchRulingSpy = vi.hoisted(() => vi.fn());
@@ -636,6 +641,101 @@ describe("server-db & API routes", () => {
     expect(adj.complete).toBe(true);
     expect(adj.healed).toBe(false);
     expect(getAccSpy).not.toHaveBeenCalled();
+
+    // 6) User-created market still marked 'open' in SQLite heals immediately once resolved on-chain
+    const freshOpenAddr = addresses[0];
+    const freshRow = getServerDb(dbPath)
+      .prepare("SELECT id_hex FROM markets WHERE address = ?")
+      .get(freshOpenAddr) as { id_hex: string };
+    const idBytes = Buffer.from(freshRow.id_hex, "hex");
+    const encodeV2Market = (statusByte: number) => {
+      const buf = Buffer.alloc(MARKET_ACCOUNT_SIZE_V2);
+      Buffer.from(MARKET_DISCRIMINATOR).copy(buf, 0);
+      let off = 8;
+      buf.writeBigUInt64LE(BigInt(nowSec - 10), off); off += 8; // expiry
+      off += 32; // creator
+      idBytes.copy(buf, off, 0, 16); off += 16; // id
+      buf.writeUInt8(254, off); off += 1; // bump
+      off += 32; // yesMint
+      off += 32; // noMint
+      buf.writeUInt8(statusByte, off); off += 1; // status (0=open, 1=resolved)
+      off += 32; // collateralMint
+      if (statusByte === 1) {
+        buf.writeUInt8(1, off); off += 1; // Some
+        buf.writeUInt8(0, off); off += 1; // Yes
+      } else {
+        buf.writeUInt8(0, off); off += 1; // None
+      }
+      buf.writeUInt8(253, off); off += 1; // marketCollateralBump
+      off += 64; // prediction
+      buf.writeBigUInt64LE(BigInt(statusByte === 1 ? nowSec - 5 : 0), off); off += 8; // finishTs
+      off += 16; // lZero
+      off += 8; // lastAccrualTs
+      off += 16; // cumYesPerShare
+      off += 16; // cumNoPerShare
+      off += 16; // reserveYes
+      off += 16; // reserveNo
+      off += 16; // totalLpShares
+      buf.writeBigInt64LE(BigInt(nowSec - 310), off); off += 8; // startTs
+      buf.writeBigInt64LE(BigInt(nowSec - 10), off); off += 8; // endTs
+      new PublicKey(FEEDS[0].state).toBuffer().copy(buf, off); off += 32; // ocr2State
+      buf.writeBigInt64LE(9_500_000_000_000n, off); off += 8; // threshold
+      buf.writeUInt8(8, off); off += 1; // priceDecimals
+      buf.writeUInt8(1, off); off += 1; // settleAbove
+      buf.writeBigInt64LE(statusByte === 1 ? 9_610_000_000_000n : 0n, off); off += 8; // settledPrice
+      buf.writeBigInt64LE(statusByte === 1 ? BigInt(nowSec - 8) : 0n, off); // settledPublishTime
+      return buf;
+    };
+
+    const pid = new PublicKey(DEFAULT_PROGRAM_ID);
+    const freshDigest = Buffer.alloc(32, 3);
+    fetchRulingSpy.mockReset().mockResolvedValue({
+      pre: {
+        configDigest: freshDigest,
+        epoch: 103,
+        round: 5,
+        observationsTimestamp: nowSec - 12,
+        median: 9_495_000_000_000n,
+        observerCount: 4,
+        raw: Buffer.alloc(288),
+      },
+      post: {
+        configDigest: freshDigest,
+        epoch: 103,
+        round: 6,
+        observationsTimestamp: nowSec - 8,
+        median: 9_610_000_000_000n,
+        observerCount: 4,
+        raw: Buffer.alloc(288),
+      },
+      signature: "fresh-user-market-resolve-sig",
+    });
+    findPushSpy.mockReset().mockResolvedValue({
+      pre: "fresh-pre-push-sig",
+      post: "fresh-post-push-sig",
+    });
+    const freshConn = {
+      rpcEndpoint: "https://api.devnet.solana.com",
+      getAccountInfo: vi.fn(async (pk: PublicKey) => {
+        if (pk.toBase58() === freshOpenAddr) {
+          return { owner: pid, data: encodeV2Market(1) };
+        }
+        return null;
+      }),
+    } as unknown as Connection;
+
+    const freshHealed = await healSettlementEvidenceOnDemand({
+      marketAddress: freshOpenAddr,
+      programId: DEFAULT_PROGRAM_ID,
+      dbPath,
+      connectionOverride: freshConn,
+    });
+    expect(freshHealed.found).toBe(true);
+    expect(freshHealed.complete).toBe(true);
+    expect(freshHealed.healed).toBe(true);
+    expect(freshHealed.evidence?.resolveSignature).toBe("fresh-user-market-resolve-sig");
+    expect(freshHealed.evidence?.prePushSignature).toBe("fresh-pre-push-sig");
+    expect(freshHealed.evidence?.postPushSignature).toBe("fresh-post-push-sig");
   });
 
   it("filters losing and voided shares out of summary sumYes/sumNo and applies per-mint floor on void claimTotal", () => {

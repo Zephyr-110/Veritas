@@ -92,6 +92,7 @@
   "home": {
     "tagline": "Solana 事件合约，Chainlink 结算。",
     "cta": "开始交易",
+    "createCta": "创建你自己的市场",
     "featured": "精选市场",
     "emptyTitle": "暂无进行中的市场",
     "emptyBody": "还没有 BTC、ETH、SOL 或 LINK 的进行中合约。",
@@ -302,6 +303,9 @@
     "trade": "交易",
     "lp": "做市",
     "evidence": "裁决证据",
+    "copyLink": "复制链接",
+    "linkCopied": "链接已复制",
+    "shareCopyFailed": "复制链接失败",
     "connectToSee": "连接钱包后加载余额。",
     "noPosition": "该市场无持仓。",
     "collect": "兑付 {amount}",
@@ -484,6 +488,7 @@
     "reportPending": "正在等待到期后的首份可验证报告。",
     "sandboxPollingBody": "市场已到期，页面正每 4 秒自动轮询链上结算状态；结算完成后将在此直接亮起领取按钮。",
     "sandboxManualResolve": "立即提交结算",
+    "autoSettleNote": "自动结算已开启——页面每 4 秒自动轮询链上结算状态，也可在下方手动提交结算。",
     "syncingBalance": "余额同步中…",
     "syncStaleHint": "交易已确认，但链上余额尚未同步。",
     "syncRefreshAction": "手动刷新余额"

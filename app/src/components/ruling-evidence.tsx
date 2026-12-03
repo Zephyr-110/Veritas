@@ -65,7 +65,7 @@ function CachedRulingEvidence({
   const isAdjacent = isAdjacentEvidence(evidence);
 
   return (
-    <Card className="stack-2">
+    <Card className="stack-2" data-testid="ruling-evidence">
       <h2 className="section-title">{t("market.evidence")}</h2>
       {sides.map((item) => {
         const pushLink = item.pushSig
@@ -155,7 +155,12 @@ export function RulingEvidence({ market }: { market: MarketView }) {
   });
 
   const dbRow = dbEvidence.data?.found ? dbEvidence.data.evidence : null;
-  const canRenderDbRow = Boolean(dbRow && !dbEvidence.data?.healError);
+  const dbRowHasPushes = Boolean(
+    dbRow?.resolveSignature &&
+      (dbRow.prePushSignature || dbRow.prePushTxUrl) &&
+      (dbRow.postPushSignature || dbRow.postPushTxUrl)
+  );
+  const canRenderDbRow = Boolean(dbRow && !dbEvidence.data?.healError && dbRowHasPushes);
   const needsFallback = dbEvidence.isFetched && !canRenderDbRow;
 
   const resolve = useQuery({
@@ -163,6 +168,8 @@ export function RulingEvidence({ market }: { market: MarketView }) {
     enabled: needsFallback,
     queryFn: ({ signal }) => fetchRuling(connection, new PublicKey(settings.programId), market, signal),
     staleTime: Infinity,
+    refetchInterval: (q) =>
+      !q.state.data && q.state.dataUpdateCount > 0 && q.state.dataUpdateCount < 5 ? 3000 : false,
   });
   const snapshot = useQuery({
     queryKey: [...key, "snapshot"],
@@ -175,6 +182,12 @@ export function RulingEvidence({ market }: { market: MarketView }) {
     queryKey: [...key, "pushes", ruling?.signature, feed],
     enabled: Boolean(needsFallback && ruling && feed),
     queryFn: ({ signal }) => findPushSignatures(connection, new PublicKey(feed!), ruling!, signal),
+    refetchInterval: (q) =>
+      q.state.data &&
+      (!q.state.data.pre || !q.state.data.post) &&
+      q.state.dataUpdateCount < 5
+        ? 3000
+        : false,
   });
 
   if (canRenderDbRow && dbRow) {
@@ -192,7 +205,7 @@ export function RulingEvidence({ market }: { market: MarketView }) {
   const incomplete =
     needsFallback && (!ruling || !pushes.data?.pre || !pushes.data.post || snapshot.isError);
   return (
-    <Card className="stack-2">
+    <Card className="stack-2" data-testid="ruling-evidence">
       <h2 className="section-title">{t("market.evidence")}</h2>
       {ruling ? (
         <>

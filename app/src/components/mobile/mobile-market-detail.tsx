@@ -52,6 +52,7 @@ import { RulingEvidence } from "@/components/ruling-evidence";
 import {
   Button,
   Card,
+  CopyMarketLinkButton,
   CopyText,
   DataFreshness,
   Kv,
@@ -900,6 +901,11 @@ export function MobileMarketDetailPage() {
           <AssetBadge feedKey={market.feedKey} symbol={market.feedSymbol} size="sm" />
           <StatusChip market={market} now={now} compact />
           <span className="num text-xs text-zinc-400">{market.feedSymbol}</span>
+          <CopyMarketLinkButton
+            address={market.address.toBase58()}
+            compact
+            className="ml-auto"
+          />
         </div>
         <h1 className="m-title mt-2">
           {market.title ? questionTitle(market) : t("common.untitled")}

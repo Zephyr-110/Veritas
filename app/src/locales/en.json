@@ -92,6 +92,7 @@
   "home": {
     "tagline": "Event contracts on Solana, settled by Chainlink.",
     "cta": "Start Trading",
+    "createCta": "Create your own market",
     "featured": "Selected markets",
     "emptyTitle": "No live markets",
     "emptyBody": "No live BTC, ETH, SOL, or LINK contracts yet.",
@@ -302,6 +303,9 @@
     "trade": "Trade",
     "lp": "Liquidity",
     "evidence": "Settlement evidence",
+    "copyLink": "Copy link",
+    "linkCopied": "Link copied",
+    "shareCopyFailed": "Could not copy link",
     "connectToSee": "Connect a wallet to load balances.",
     "noPosition": "No inventory on this market.",
     "collect": "Redeem {amount}",
@@ -484,6 +488,7 @@
     "reportPending": "Waiting for the first verified report after expiry.",
     "sandboxPollingBody": "Market expired — polling on-chain settlement every 4s. The Redeem button will light up right here automatically.",
     "sandboxManualResolve": "Submit settlement now",
+    "autoSettleNote": "Auto-settlement is active — this page polls on-chain settlement every 4s. You can also submit settlement manually below.",
     "syncingBalance": "Syncing balance…",
     "syncStaleHint": "Transaction confirmed, but RPC balance has not updated yet.",
     "syncRefreshAction": "Refresh balance"

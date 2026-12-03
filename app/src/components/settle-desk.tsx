@@ -326,6 +326,17 @@ export function SettleDesk({
                   block
                 />
               </p>
+              {!phase.afterWindow ? (
+                <p
+                  data-testid="auto-settle-polling-note"
+                  className="mt-2 flex items-center gap-2 text-xs text-zinc-400"
+                >
+                  <span className="live-dot h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--yes)]" />
+                  <span>
+                    <StableText k="settle.autoSettleNote" />
+                  </span>
+                </p>
+              ) : null}
             </div>
             <div className="cluster-2">
               <ResolveButton market={market} disabled={phase.afterWindow} />

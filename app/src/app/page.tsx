@@ -178,6 +178,11 @@ function DesktopHomePage() {
                     </Button>
                   </Link>
                 ) : null}
+                <Link href="/create" data-testid="home-create-cta">
+                  <Button type="button" tone="secondary" className="h-11 px-6">
+                    <StableText k="home.createCta" align="center" />
+                  </Button>
+                </Link>
                 <Link href="#how">
                   <Button type="button" tone="secondary" className="h-11 px-6">
                     <StableText k="home.howCta" align="center" />

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { ReactNode } from "react";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PublicKey } from "@solana/web3.js";
@@ -14,6 +14,7 @@ import { FEEDS } from "@/lib/feeds";
 import { emptyQuotes } from "@/lib/chainlink";
 import type { MarketView, UserPosition } from "@/lib/markets";
 import type { ToastItem } from "@/lib/types";
+import { MobileHomePage } from "@/components/mobile/mobile-home";
 import { MobileMarketDetailPage } from "@/components/mobile/mobile-market-detail";
 
 const navState = vi.hoisted(() => ({
@@ -93,7 +94,7 @@ const mocks = vi.hoisted(() => ({
   },
   guestCtx: {
     hydrated: true,
-    mode: "none" as const,
+    mode: "none" as "none" | "sandbox" | "real",
     isReal: false,
     isSandbox: false,
     effectivePublicKey: null,
@@ -178,6 +179,27 @@ vi.mock("@/hooks/use-market", () => ({
     reloadPosition: vi.fn(),
     reload: vi.fn(),
   }),
+}));
+
+vi.mock("@/hooks/use-markets", () => ({
+  useMarketsPage: () => ({
+    markets: [],
+    total: 0,
+    hasMore: false,
+    indexedAt: NOW,
+    loading: false,
+    refreshing: false,
+    updatedAt: NOW * 1000,
+    isStaleError: false,
+    error: null,
+    reload: vi.fn(),
+  }),
+  useMarketPhaseTime: () => NOW,
+  useVisibleVaults: () => (market: MarketView) => market.vault,
+}));
+
+vi.mock("@/components/demo-video", () => ({
+  DemoVideo: () => <div data-testid="demo-video" />,
 }));
 
 vi.mock("@/components/market-visuals", () => ({
@@ -278,6 +300,7 @@ describe("Independent mobile layout & shell", () => {
     mocks.wallet.select.mockReset();
     mocks.wallet.connect.mockReset().mockResolvedValue(undefined);
     mocks.toastsCtx.toasts = [];
+    mocks.guestCtx.mode = "none";
     delete document.documentElement.dataset.viewport;
     delete document.documentElement.dataset.mobileSheetOpen;
     document.documentElement.style.removeProperty("--m-sheet-h");
@@ -575,5 +598,69 @@ describe("Independent mobile layout & shell", () => {
     expect(mobileCss).toMatch(/\.m-toast-viewport\s*\{[^}]*top:\s*auto;[^}]*bottom:\s*calc\(/);
     expect(mobileCss).toContain(".m-toast-viewport.m-toast-detail");
     expect(mobileCss).toContain('html[data-mobile-sheet-open="true"] .m-toast-viewport');
+  });
+
+  it("exposes Create your own market CTA on mobile homepage across none, sandbox, and real modes", () => {
+    mockMatchMedia(true);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    for (const mode of ["none", "sandbox", "real"] as const) {
+      mocks.guestCtx.mode = mode;
+      const { unmount } = render(
+        <QueryClientProvider client={qc}>
+          <LocaleProvider>
+            <ViewportProvider initialIsMobile={true}>
+              <MobileHomePage />
+            </ViewportProvider>
+          </LocaleProvider>
+        </QueryClientProvider>
+      );
+      const cta = screen.getByTestId("mobile-home-create-cta");
+      expect(cta).toHaveAttribute("href", "/create");
+      expect(cta).toHaveTextContent("Create your own market");
+      unmount();
+    }
+  });
+
+  it("supports one-click copy market link and renders RulingEvidence on resolved mobile detail page", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    mocks.toastsCtx.push.mockReset();
+
+    const settledMarket: MarketView = {
+      ...makeLiveMarket(),
+      status: "resolved",
+      winner: "yes",
+      expiry: NOW - 120,
+      endTs: NOW - 120,
+      finishTs: NOW - 110,
+      settledPrice: 96_000_00000000n,
+      settledPublishTime: NOW - 118,
+    };
+    marketState.market = settledMarket;
+    mockMatchMedia(true);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <QueryClientProvider client={qc}>
+        <LocaleProvider>
+          <ViewportProvider initialIsMobile={true}>
+            <MobileMarketDetailPage />
+          </ViewportProvider>
+        </LocaleProvider>
+      </QueryClientProvider>
+    );
+
+    const copyBtn = screen.getByTestId("copy-market-link");
+    expect(copyBtn).toHaveTextContent("Copy link");
+    fireEvent.click(copyBtn);
+
+    const expectedUrl = `${window.location.origin}/markets/${MARKET_KEY.toBase58()}`;
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expectedUrl));
+    await waitFor(() => expect(copyBtn).toHaveTextContent("Link copied"));
+    expect(mocks.toastsCtx.push).toHaveBeenCalledWith("info", "Link copied", expectedUrl);
+    expect(screen.getByTestId("ruling-evidence")).toBeInTheDocument();
   });
 });

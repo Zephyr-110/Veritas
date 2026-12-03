@@ -468,4 +468,71 @@ describe("RulingEvidence component", () => {
     expect(fetchMarketSnapshot).toHaveBeenCalledTimes(1);
     expect(findPushSignatures).toHaveBeenCalledTimes(1);
   });
+
+  it("falls back to client RPC when cached DB row is missing push signatures even if healError is false", async () => {
+    const market = makeResolvedMarket();
+    const digest = Buffer.alloc(32, 1);
+    const makeReport = (epoch: number, round: number, ts: number, median: bigint) => ({
+      configDigest: digest,
+      epoch,
+      round,
+      observationsTimestamp: ts,
+      median,
+      raw: Buffer.alloc(288),
+    });
+    const pre = makeReport(7201555, 2, 1795447821, 6338055208989n);
+    const post = makeReport(7201555, 3, 1795447824, 6340222800000n);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          found: true,
+          complete: false,
+          healed: false,
+          healError: false,
+          evidence: {
+            marketAddress: market.address.toBase58(),
+            programId: "CYVpaizqcMaoqPfBaMABPAH3xpPaC6iCuWiViXjeHuER",
+            feedAddress: FEEDS[0].feed,
+            snapshotAddress: market.pdas.snapshot.toBase58(),
+            resolveSignature: "partial-sig-no-push",
+            resolveTxUrl: "https://explorer.solana.com/tx/partial-sig-no-push?cluster=devnet",
+            settledPrice: "6340222800000",
+            priceDecimals: 8,
+            winner: "yes",
+            status: "resolved",
+            preEpoch: 7201555,
+            preRound: 2,
+            preCounter: null,
+            prePrice: "6338055208989",
+            preTimestamp: 1795447821,
+            prePushSignature: null,
+            prePushTxUrl: null,
+            postEpoch: 7201555,
+            postRound: 3,
+            postCounter: null,
+            postPrice: "6340222800000",
+            postTimestamp: 1795447824,
+            postPushSignature: "db-post-only",
+            postPushTxUrl: "https://explorer.solana.com/tx/db-post-only?cluster=devnet",
+            missingCount: null,
+            createdAt: 1795447838,
+          },
+        }),
+      })
+    );
+    fetchRuling.mockResolvedValue({ pre, post, signature: "client-resolve-full" });
+    findPushSignatures.mockResolvedValue({ pre: "client-pre-push", post: "client-post-push" });
+    fetchMarketSnapshot.mockResolvedValue(null);
+
+    renderWithQuery(<RulingEvidence market={market} />);
+
+    await waitFor(() =>
+      expect(screen.getAllByRole("link", { name: "Transmission" })).toHaveLength(2)
+    );
+    expect(fetchRuling).toHaveBeenCalledTimes(1);
+    expect(findPushSignatures).toHaveBeenCalledTimes(1);
+  });
 });

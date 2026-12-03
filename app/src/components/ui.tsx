@@ -3,7 +3,7 @@
 import { useAnchorWallet, useConnection, useWallet } from "@solana/wallet-adapter-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Check, ChevronDown, Droplets, ExternalLink, Menu, RefreshCw, X } from "lucide-react";
+import { Check, ChevronDown, Droplets, ExternalLink, Link2, Menu, RefreshCw, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import {
   useEffect,
@@ -139,12 +139,14 @@ export function Button({
 export function Card({
   children,
   className,
+  "data-testid": testId,
 }: {
   children: ReactNode;
   className?: string;
+  "data-testid"?: string;
 }) {
   return (
-    <div onMouseMove={onSpot} className={cx("surface p-5", className)}>
+    <div onMouseMove={onSpot} className={cx("surface p-5", className)} data-testid={testId}>
       {children}
     </div>
   );
@@ -253,6 +255,88 @@ export function CopyText({ value, label }: { value: string; label?: string }) {
           <path d="M5 15V5h10" />
         </svg>
       )}
+    </button>
+  );
+}
+
+export function CopyMarketLinkButton({
+  address,
+  compact = false,
+  className,
+}: {
+  address: string;
+  compact?: boolean;
+  className?: string;
+}) {
+  const { push } = useToasts();
+  const t = useT();
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current != null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const handleCopy = async () => {
+    const origin = typeof window !== "undefined" ? window.location.origin : "";
+    const url = `${origin}/markets/${address}`;
+    let ok = false;
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+    if (!ok && typeof document !== "undefined") {
+      try {
+        const el = document.createElement("textarea");
+        el.value = url;
+        el.setAttribute("readonly", "");
+        el.style.position = "fixed";
+        el.style.opacity = "0";
+        document.body.appendChild(el);
+        el.select();
+        ok = document.execCommand("copy");
+        document.body.removeChild(el);
+      } catch {
+        ok = false;
+      }
+    }
+    if (!ok) {
+      push("err", t("market.shareCopyFailed"), url);
+      return;
+    }
+    setCopied(true);
+    push("info", t("market.linkCopied"), url);
+    if (timerRef.current != null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => setCopied(false), 1800);
+  };
+
+  return (
+    <button
+      type="button"
+      data-testid="copy-market-link"
+      aria-label={t(copied ? "market.linkCopied" : "market.copyLink")}
+      onClick={() => void handleCopy()}
+      className={cx(
+        "inline-flex shrink-0 items-center gap-1.5 border border-[var(--hair)] bg-[var(--seg-bg)] font-medium transition-colors duration-150 hover:border-[var(--line)] hover:text-[var(--ink-strong)] active:opacity-80",
+        compact ? "h-7 px-2.5 text-[11px]" : "h-8 px-3 text-xs",
+        copied
+          ? "border-[var(--yes-line)] bg-[var(--yes-soft)] text-[var(--yes)]"
+          : "text-[var(--ink-2)]",
+        className
+      )}
+    >
+      {copied ? (
+        <Check className="h-3.5 w-3.5 shrink-0" aria-hidden />
+      ) : (
+        <Link2 className="h-3.5 w-3.5 shrink-0" aria-hidden />
+      )}
+      <StableText k={copied ? "market.linkCopied" : "market.copyLink"} />
     </button>
   );
 }

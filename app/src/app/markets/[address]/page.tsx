@@ -23,7 +23,7 @@ import { SettleDesk } from "@/components/settle-desk";
 import { FlashNum, LiveCountdown } from "@/components/live";
 import { PriceAge } from "@/components/price-age";
 import { RulingEvidence } from "@/components/ruling-evidence";
-import { Button, Card, CopyText, DataFreshness, Kv, Reveal, SegTabs, StableText, StateBlock, StatusChip, onSpot } from "@/components/ui";
+import { Button, Card, CopyMarketLinkButton, CopyText, DataFreshness, Kv, Reveal, SegTabs, StableText, StateBlock, StatusChip, onSpot } from "@/components/ui";
 import { useGuestSession } from "@/components/guest-session";
 import { useSettings } from "@/components/providers";
 import { MarketDetailSkeleton } from "@/components/skeletons";
@@ -175,12 +175,15 @@ function DesktopMarketDetailPage() {
       <div className="enter-up">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <MarketBackLink address={address} />
-          <DataFreshness
-            updatedAt={updatedAt}
-            refreshing={refreshing}
-            staleError={isStaleError}
-            onRefresh={() => void reload()}
-          />
+          <div className="flex flex-wrap items-center gap-2.5">
+            <CopyMarketLinkButton address={market.address.toBase58()} />
+            <DataFreshness
+              updatedAt={updatedAt}
+              refreshing={refreshing}
+              staleError={isStaleError}
+              onRefresh={() => void reload()}
+            />
+          </div>
         </div>
         <div className="mt-3 cluster-2">
           <StatusChip market={market} now={now} />

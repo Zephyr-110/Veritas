@@ -290,4 +290,15 @@ describe("HomePage hero copy, layout order, and why cards", () => {
     );
     expect(screen.queryByTestId("home-sandbox-quick-jump")).toBeNull();
   });
+
+  it("exposes Create your own market CTA on the desktop homepage in none, sandbox, and real modes", () => {
+    for (const mode of ["none", "sandbox", "real"] as const) {
+      homeState.mode = mode;
+      const { unmount } = renderHome();
+      const cta = screen.getByTestId("home-create-cta");
+      expect(cta).toHaveAttribute("href", "/create");
+      expect(cta).toHaveTextContent("Create your own market");
+      unmount();
+    }
+  });
 });

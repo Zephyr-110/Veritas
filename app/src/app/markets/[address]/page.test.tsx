@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import type { ReactNode } from "react";
-import { act, render, screen, cleanup } from "@testing-library/react";
+import { act, fireEvent, render, screen, cleanup, waitFor } from "@testing-library/react";
 import { PublicKey } from "@solana/web3.js";
 import { FEEDS } from "@/lib/feeds";
 import { emptyQuotes } from "@/lib/chainlink";
@@ -116,6 +116,8 @@ vi.mock("@/components/guest-session", () => ({
   useGuestSession: () => ({ effectivePublicKey: currentWallet, isSandbox: false }),
 }));
 
+const toastPush = vi.hoisted(() => vi.fn());
+
 vi.mock("@/components/providers", () => ({
   useSettings: () => ({
     settings: {
@@ -125,7 +127,7 @@ vi.mock("@/components/providers", () => ({
       collateralMint: "CtiAxpKmXtK2bupa59GN6GPYXQiPPYUfSqnY1pgMD7QG",
     },
   }),
-  useToasts: () => ({ push: vi.fn(), clearMarketErrors: vi.fn() }),
+  useToasts: () => ({ push: toastPush, clearMarketErrors: vi.fn() }),
 }));
 
 vi.mock("@/components/market-visuals", () => ({
@@ -146,7 +148,7 @@ vi.mock("@/components/lp-desk", () => ({
 }));
 
 vi.mock("@/components/ruling-evidence", () => ({
-  RulingEvidence: () => null,
+  RulingEvidence: () => <div data-testid="mock-ruling-evidence">RulingEvidence</div>,
 }));
 
 const { default: MarketDetailPage } = await import("./page");
@@ -367,5 +369,31 @@ describe("MarketDetailPage StatusBand settlement rule wrapping", () => {
     expect(screen.queryByTestId("legacy-position-note")).toBeNull();
     expect(screen.getByTestId("mock-lp-desk")).toBeInTheDocument();
     expect(screen.getAllByText(/Redeemable/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByTestId("mock-ruling-evidence")).toBeInTheDocument();
+  });
+
+  it("copies the canonical market URL in one click and updates button + toast state", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    toastPush.mockReset();
+
+    render(
+      <LocaleProvider>
+        <MarketDetailPage />
+      </LocaleProvider>
+    );
+
+    const copyBtn = screen.getByTestId("copy-market-link");
+    expect(copyBtn).toHaveTextContent("Copy link");
+
+    fireEvent.click(copyBtn);
+
+    const expectedUrl = `${window.location.origin}/markets/${MARKET_KEY.toBase58()}`;
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expectedUrl));
+    await waitFor(() => expect(copyBtn).toHaveTextContent("Link copied"));
+    expect(toastPush).toHaveBeenCalledWith("info", "Link copied", expectedUrl);
   });
 });

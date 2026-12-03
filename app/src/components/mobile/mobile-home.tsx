@@ -123,8 +123,14 @@ export function MobileHomePage() {
             </Button>
           </Link>
 
-          <div className="grid grid-cols-2 gap-2">
-            {mode === "none" ? (
+          <Link href="/create" data-testid="mobile-home-create-cta" className="block">
+            <Button type="button" tone="secondary" className="h-10 w-full px-3 text-xs">
+              <StableText k="home.createCta" align="center" />
+            </Button>
+          </Link>
+
+          {mode === "none" ? (
+            <div className="grid grid-cols-2 gap-2">
               <Button
                 type="button"
                 tone="secondary"
@@ -138,7 +144,14 @@ export function MobileHomePage() {
                   align="center"
                 />
               </Button>
-            ) : mode === "sandbox" && sandboxQuickTarget ? (
+              <Link href="#how" className="block">
+                <Button type="button" tone="secondary" className="h-10 w-full px-3 text-xs">
+                  <StableText k="home.howCta" align="center" />
+                </Button>
+              </Link>
+            </div>
+          ) : mode === "sandbox" && sandboxQuickTarget ? (
+            <div className="grid grid-cols-2 gap-2">
               <Link
                 href={`/markets/${sandboxQuickTarget.address.toBase58()}`}
                 data-testid="mobile-home-quick-jump"
@@ -148,19 +161,19 @@ export function MobileHomePage() {
                   <StableText k="sandbox.quickJumpLive" align="center" />
                 </Button>
               </Link>
-            ) : (
-              <Link href="/create" className="block">
+              <Link href="#how" className="block">
                 <Button type="button" tone="secondary" className="h-10 w-full px-3 text-xs">
-                  <StableText k="nav.create" align="center" />
+                  <StableText k="home.howCta" align="center" />
                 </Button>
               </Link>
-            )}
+            </div>
+          ) : (
             <Link href="#how" className="block">
               <Button type="button" tone="secondary" className="h-10 w-full px-3 text-xs">
                 <StableText k="home.howCta" align="center" />
               </Button>
             </Link>
-          </div>
+          )}
 
           {mode === "none" && lastError ? (
             <p

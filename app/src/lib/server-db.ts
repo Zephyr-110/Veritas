@@ -840,21 +840,7 @@ export async function healSettlementEvidenceOnDemand(opts: {
       let priceDecimals = 8;
       let winner: Side | null = null;
 
-      if (dbMarket) {
-        if (dbMarket.status !== "resolved") {
-          recordEvidenceHealCooldown(
-            key,
-            Date.now(),
-            dbMarket.status === "open" ? EVIDENCE_HEAL_SHORT_COOLDOWN_MS : EVIDENCE_HEAL_COOLDOWN_MS
-          );
-          return {
-            found: Boolean(existing),
-            complete: false,
-            healed: false,
-            healError: false,
-            evidence: existing,
-          };
-        }
+      if (dbMarket && dbMarket.status === "resolved") {
         const idBytes = Buffer.from(dbMarket.id_hex, "hex");
         snapshotAddress =
           existing?.snapshotAddress ||
@@ -869,10 +855,23 @@ export async function healSettlementEvidenceOnDemand(opts: {
         };
         priceDecimals = dbMarket.price_decimals;
         winner = (dbMarket.winner as Side | null) ?? null;
+      } else if (dbMarket && dbMarket.status !== "open") {
+        recordEvidenceHealCooldown(key, Date.now(), EVIDENCE_HEAL_COOLDOWN_MS);
+        return {
+          found: Boolean(existing),
+          complete: false,
+          healed: false,
+          healError: false,
+          evidence: existing,
+        };
       } else {
         const info = await connection.getAccountInfo(marketPk, "confirmed");
         if (!info || !info.owner.equals(pid)) {
-          recordEvidenceHealCooldown(key);
+          recordEvidenceHealCooldown(
+            key,
+            Date.now(),
+            dbMarket ? EVIDENCE_HEAL_SHORT_COOLDOWN_MS : EVIDENCE_HEAL_COOLDOWN_MS
+          );
           return {
             found: Boolean(existing),
             complete: false,
@@ -883,7 +882,11 @@ export async function healSettlementEvidenceOnDemand(opts: {
         }
         const decoded = decodeMarket(Buffer.from(info.data));
         if (decoded.status !== "resolved") {
-          recordEvidenceHealCooldown(key);
+          recordEvidenceHealCooldown(
+            key,
+            Date.now(),
+            decoded.status === "open" ? EVIDENCE_HEAL_SHORT_COOLDOWN_MS : EVIDENCE_HEAL_COOLDOWN_MS
+          );
           return {
             found: Boolean(existing),
             complete: false,
@@ -965,7 +968,14 @@ export async function healSettlementEvidenceOnDemand(opts: {
       const refreshed = querySettlementEvidence(opts.marketAddress, programId, opts.dbPath);
       const complete = isEvidenceComplete(refreshed);
       if (!complete) {
-        recordEvidenceHealCooldown(key);
+        const missingPushes = Boolean(
+          !refreshed?.prePushSignature || !refreshed?.postPushSignature
+        );
+        recordEvidenceHealCooldown(
+          key,
+          Date.now(),
+          missingPushes ? EVIDENCE_HEAL_SHORT_COOLDOWN_MS : EVIDENCE_HEAL_COOLDOWN_MS
+        );
       }
 
       const didHeal = Boolean(
