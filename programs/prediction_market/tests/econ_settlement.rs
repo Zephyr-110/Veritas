@@ -1085,8 +1085,9 @@ fn e_extreme_bet_past_z_bound_rejected_and_clamped_accrual_swap_safe() {
     );
     env.ledger(&keys, "over_z_no_rejected").assert_backing();
 
-    // 2. Push P > 0.9999, warp so compute_accrual clamps price to 0.9999 (reserves below curve),
-    //    then confirm small trades/swaps never panic and backing + full LP exit hold.
+    // 2. Push P > 0.9999, warp so compute_accrual scales extreme-price reserves directly by
+    //    sqrt(t_rem_new / t_rem_old) without inflating reserves, then confirm small trades/swaps
+    //    never panic and backing + full LP exit hold.
     let mut env = Env::new(START);
     let keys = env.create_market(1_000_001, LIFE, true);
     let house = env.house_actor();

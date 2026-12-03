@@ -17,7 +17,7 @@ Veritas started in late October 2026; the core protocol — market lifecycle, tr
 
 - **Dec 1** — frontend cold-start and intro rework; pitch and technical films shot from the live venue.
 - **Dec 2** — dedicated mobile layout for every route, Android Mobile Wallet Adapter support, LP pending amounts on the live-accrual basis.
-- **Dec 3–8** — split third-party pm-AMM notices into `THIRD_PARTY_NOTICES.md` with standard MIT `LICENSE`; switched `scripts/settle.js` to expiry-anchored time-windowed OCR2 lookup (recovering pairs >24h past expiry with explicit lookback diagnostics); streamlined the create → copy link → auto-settle → Ruling Evidence flow across desktop and mobile.
+- **Dec 3–8** — split third-party pm-AMM notices into `THIRD_PARTY_NOTICES.md` with standard MIT `LICENSE`; switched `scripts/settle.js` to expiry-anchored time-windowed OCR2 lookup (recovering pairs >24h past expiry with explicit lookback diagnostics); streamlined the create → copy link → auto-settle → Ruling Evidence flow across desktop and mobile; rewrote `compute_accrual` to direct `sqrt(t_rem)` reserve scaling (cutting Devnet `user_bet_on` CU roughly in half and syncing TS/Python mirrors); added atomic single-side `exit_to_collateral` and the frontend `Sell` tab (wallet & sandbox), deployed via same-ID Devnet upgrade (slot `529050108`).
 - **Dec 1–8** — the venue runs at full cadence on devnet (15-minute markets around the clock, a daily 24-hour market, sandbox on demand) and stays live through judging, every settlement inspectable on-chain.
 
 ![Veritas homepage with live Chainlink prices and the sandbox entry point](app/public/veritas-home.png)
@@ -34,7 +34,7 @@ No off-chain matching engine, no admin resolver, and no trusted relayer — the 
 | **Chainlink Store Program** | [`HEvSKofvBgfaexv23kMabbYqxasxU3mQ4ibBMEmJWHny`](https://explorer.solana.com/address/HEvSKofvBgfaexv23kMabbYqxasxU3mQ4ibBMEmJWHny?cluster=devnet) |
 | **Tech Stack** | Rust 1.89 · Anchor · Solana · Chainlink OCR2 · Next.js 15 · Vitest · LiteSVM |
 
-**Why Solana.** A market's full lifecycle here — create, seed, expiry snapshot, settle — has to cost almost nothing, because the seed floor is a little over 1 USDT. Expiry snapshots land inside a ±10-second window around expiry, and a complete on-chain settlement (secp256k1 verification of the signed Chainlink OCR2 report) consumes 118k–130k compute units; the whole lifecycle costs a fraction of a cent in fees. Placing a bet (user_bet_on) consumes roughly 540,000–560,000 compute units per transaction, measured on devnet (roughly 600,000 CU on a new wallet's first bet when creating associated token accounts). At EVM gas prices the fees alone would consume a substantial share of a 1 USDT pool, and sub-second slots are what make a ±10-second snapshot window practical.
+**Why Solana.** A market's full lifecycle here — create, seed, expiry snapshot, settle — has to cost almost nothing, because the seed floor is a little over 1 USDT. Expiry snapshots land inside a ±10-second window around expiry, and a complete on-chain settlement (secp256k1 verification of the signed Chainlink OCR2 report) consumes 118k–130k compute units; the whole lifecycle costs a fraction of a cent in fees. Placing a bet (`user_bet_on`) consumes roughly 250,000–280,000 compute units per transaction, measured on devnet (roughly 275,000–315,000 CU on a new wallet's first bet when creating associated token accounts), and single-side early exit (`exit_to_collateral`) measures roughly 246,000 CU. At EVM gas prices the fees alone would consume a substantial share of a 1 USDT pool, and sub-second slots are what make a ±10-second snapshot window practical.
 
 ---
 
@@ -180,7 +180,7 @@ Requires **Rust 1.89.0**, **Solana CLI (`cargo-build-sbf`)**, **Anchor**, and **
 # Build the SBF program binary (required by LiteSVM tests)
 cargo build-sbf --arch v0
 
-# Run the full contract test net (lib math + spec_scenarios + econ_settlement + ocr2_settle + exit_to_collateral)
+# Run the full contract test net (197 tests: 72 lib + 55 spec_scenarios + 32 econ_settlement + 34 ocr2_settle + 4 exit_to_collateral)
 npm test
 # equivalent to:
 cargo test -p prediction_market --lib --test spec_scenarios --test econ_settlement --test ocr2_settle --test exit_to_collateral -- --test-threads=1
@@ -204,7 +204,7 @@ npm run lint                 # ESLint check (eslint .)
 npm run test:coverage        # Run all Vitest suites (519 tests + 4 opt-in devnet checks) with v8 coverage gates
 ```
 
-From the repository root, `scripts/` also includes **6 `node --test` suites** (`scripts/settle.test.js`, `scripts/db.test.js`, and `scripts/sandbox/*.test.js`).
+From the repository root, `scripts/` also includes **6 `node --test` suites (63 tests)** (`scripts/settle.test.js`, `scripts/db.test.js`, and `scripts/sandbox/*.test.js`).
 
 The default public Devnet RPC is rate-limited. For local development, set `NEXT_PUBLIC_SOLANA_RPC` in `app/.env.local` to your own Devnet RPC endpoint.
 
@@ -221,7 +221,7 @@ The client IDL under `app/src/idl/` is generated via `npm run gen-idl` (from `ap
 
 - **Oracle configuration rotation.** Settlement verifies both straddling reports against the bound `ocr2_state` account's live `latest_config_digest` and oracle roster at settlement time. If a feed's configuration rotates before expiry, reports signed under the new configuration continue to settle normally; however, if rotation occurs across expiry or before `resolve_market` executes, straddling reports signed under the superseded configuration fail `OracleDigestMismatch`, and the market voids after the 48-hour window with a 0.5 refund. By design, configuration drift can only ever produce a void, never a wrong winner.
 - **Collateral scope.** Markets accept standard SPL Token mints only; Token-2022 mints are rejected at creation so transfer-tax and hook extensions stay out of the vault accounting. The seed floor (strictly more than 1,000,000 smallest units) assumes a 6-decimal stablecoin; the contract does not enforce mint decimals or a minimum market duration.
-- **Bet transaction compute units.** On Devnet, `user_bet_on` measures roughly 540,000–560,000 CU per transaction (around 600,000 CU on a new wallet's first bet when associated token accounts are created in the same transaction). Compute optimization is scoped for the mainnet release.
+- **Trade transaction compute units.** After rewriting `compute_accrual` to direct `sqrt(t_rem)` reserve scaling (Devnet upgrade at slot `529050108`), `user_bet_on` measures roughly 250,000–280,000 CU per transaction on Devnet (roughly 275,000–315,000 CU on a new wallet's first bet when both outcome ATAs are created in the same transaction), and `exit_to_collateral` measures roughly 246,000 CU — down from ~540,000–600,000 CU prior to the rewrite. Remaining compute is dominated by the fixed-point pm-AMM swap solver.
 - **Verbose program logs.** The deployed Devnet binary contains several debug-style `msg!` log lines (such as separator banners in `user_bet_on`). Stripping verbose logs is scoped for the mainnet cleanup.
 - **Upgrade authority.** The program's upgrade authority is a single key held by the author, disclosed here in advance. It is retained for two reasons: iteration during development, and because the settlement layer is built directly on Chainlink's account layouts and report formats — if those change upstream, a program that cannot be upgraded stops settling altogether. Before any mainnet launch, the upgrade authority moves to a multisig. Under the program as deployed, the key cannot decide a market's outcome and cannot withdraw collateral from the vault; its only power is to publish a new version of the rules, in the open.
 

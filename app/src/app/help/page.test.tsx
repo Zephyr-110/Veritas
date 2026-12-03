@@ -58,7 +58,7 @@ describe("HelpPage low-threshold Solana fee breakdown", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        "Placing a bet (user_bet_on) consumes roughly 540,000–560,000 compute units per transaction, measured on devnet (roughly 600,000 CU on a new wallet's first bet when associated token accounts are created)."
+        "Placing a bet (user_bet_on) consumes roughly 250,000–280,000 compute units per transaction, measured on devnet (roughly 275,000–315,000 CU on a new wallet's first bet when associated token accounts are created), and single-side early exit (exit_to_collateral) measures roughly 246,000 CU."
       )
     ).toBeInTheDocument();
     expect(
@@ -81,7 +81,7 @@ describe("HelpPage low-threshold Solana fee breakdown", () => {
 
     expect(
       screen.getByText(
-        "下单（user_bet_on）每笔交易消耗约 540,000–560,000 计算单元（devnet 实测）；新钱包首次下单需另建代币账户，整笔约 600,000 计算单元。"
+        "下单（user_bet_on）每笔交易消耗约 250,000–280,000 计算单元（devnet 实测）；新钱包首次下单需另建代币账户，整笔约 275,000–315,000 计算单元；单边提前卖出（exit_to_collateral）实测约 246,000 计算单元。"
       )
     ).toBeInTheDocument();
     expect(
