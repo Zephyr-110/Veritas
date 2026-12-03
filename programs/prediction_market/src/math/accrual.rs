@@ -10,6 +10,7 @@
 use anchor_lang::prelude::*;
 use fixed::types::I80F48;
 
+#[cfg(test)]
 use super::pm_math;
 use crate::entity::Market;
 
@@ -104,26 +105,18 @@ pub fn compute_accrual(market: &Market, now: i64) -> Result<AccrualResult> {
         });
     }
 
-    // Compute L_eff before and after
-    let l_eff_old = pm_math::l_effective(l_zero, t_rem_old)?;
-    let l_eff_new = pm_math::l_effective(l_zero, t_rem_new)?;
-
-    // Current reserves and price
+    // Scale reserves directly by sqrt(t_rem_new / t_rem_old) at constant price P.
+    // Since x*(P, t) = L_0 * sqrt(T - t) * f_x(P) and y*(P, t) = L_0 * sqrt(T - t) * f_y(P),
+    // scaling both reserves by L_eff(t_new) / L_eff(t_old) = sqrt(t_rem_new / t_rem_old)
+    // preserves z = (y - x) / L_eff and price P = Phi(z) without evaluating Phi / Phi_inv / phi.
     let x_old = market.reserve_yes_fixed();
     let y_old = market.reserve_no_fixed();
-    let raw_price = pm_math::price_from_reserves(x_old, y_old, l_eff_old)?;
 
-    // Clamp price to valid range for Phi_inv (avoids InvalidPrice at extremes)
-    let p_min = pm_math::PRICE_LOWER_BOUND;
-    let p_max = pm_math::PRICE_UPPER_BOUND;
-    let price = raw_price.max(p_min).min(p_max);
+    let scale_q48 = sqrt_ratio_q48(t_rem_new as u64, t_rem_old as u64);
+    let x_new = scale_reserve_q48(x_old, scale_q48);
+    let y_new = scale_reserve_q48(y_old, scale_q48);
 
-    // New reserves at same price but lower L_eff
-    let (x_new, y_new) = pm_math::reserves_from_price(price, l_eff_new)?;
-    let x_new = x_new.min(x_old);
-    let y_new = y_new.min(y_old);
-
-    // Tokens released (always >= 0 since L_eff decreased)
+    // Tokens released (always >= 0 since scale_q48 <= 2^48)
     let yes_released = (x_old - x_new).max(I80F48::ZERO);
     let no_released = (y_old - y_new).max(I80F48::ZERO);
 
@@ -141,6 +134,74 @@ pub fn compute_accrual(market: &Market, now: i64) -> Result<AccrualResult> {
         new_last_accrual_ts: clamped_now,
         is_noop: false,
     })
+}
+
+/// Compute `round(sqrt(num / den) * 2^48)` for `0 < num < den <= i64::MAX as u64`.
+///
+/// Normalizes `(num, den)` into `[2^63, 2^64)` so `q = floor((a << shift) / b)` holds
+/// 63–64 bits of precision with an even exponent, then computes a 32-bit integer root
+/// via native 64-bit Newton steps followed by one 64->128-bit Newton refinement.
+/// Output is within <= 1 ULP of Q48 across the entire 63-bit domain.
+#[inline(always)]
+fn sqrt_ratio_q48(num: u64, den: u64) -> u64 {
+    debug_assert!(num > 0 && num < den);
+
+    let lz_num = num.leading_zeros();
+    let lz_den = den.leading_zeros();
+    let a = num << lz_num;
+    let b = den << lz_den;
+    let e = lz_num - lz_den; // >= 0 since num < den
+
+    // Choose shift in {62, 63, 64} so (shift + e) is even and q in [2^62, 2^64 - 1].
+    let shift: u32 = if (e & 1) == 1 {
+        63
+    } else if a < b {
+        64
+    } else {
+        62
+    };
+
+    let q = (((a as u128) << shift) / (b as u128)) as u64;
+
+    // 32-bit integer sqrt of q in [2^62, 2^64 - 1] -> u in [2^31, 2^32].
+    let mut u: u64 = 3u64 << 30;
+    u = (u + q / u) >> 1;
+    u = (u + q / u) >> 1;
+    u = (u + q / u) >> 1;
+    u = (u + q / u) >> 1;
+    u = (u + q / u) >> 1;
+
+    // One Newton refinement on N = q << 62 in [2^124, 2^126 - 2^62] doubles accuracy from 32 -> 63 bits.
+    let n = (q as u128) << 62;
+    let g0 = (u as u128) << 31;
+    let g1 = ((g0 + n / g0) >> 1) as u64;
+
+    // num / den = N * 2^-(shift + e + 62), so sqrt(num / den) * 2^48 = g1 >> ((shift + e)/2 - 17).
+    // rshift is strictly in [15, 46] for all 0 < num < den <= i64::MAX.
+    let rshift = ((shift + e) >> 1) - 17;
+    let rounded = (g1 + (1u64 << (rshift - 1))) >> rshift;
+    rounded.min(1u64 << 48)
+}
+
+/// Multiply a non-negative `I80F48` reserve by `scale_q48 / 2^48` (`scale_q48 <= 2^48`),
+/// rounding to nearest and clamping to `[0, reserve]`. Overflow-free across all `I80F48`.
+#[inline(always)]
+fn scale_reserve_q48(reserve: I80F48, scale_q48: u64) -> I80F48 {
+    if reserve <= I80F48::ZERO {
+        return reserve;
+    }
+    if scale_q48 == 0 {
+        return I80F48::ZERO;
+    }
+    let scale = scale_q48 as u128;
+    if scale >= (1u128 << 48) {
+        return reserve;
+    }
+    let bits = reserve.to_bits() as u128;
+    let hi = bits >> 48;
+    let lo = bits & ((1u128 << 48) - 1);
+    let scaled_bits = hi * scale + ((lo * scale + (1u128 << 47)) >> 48);
+    I80F48::from_bits(scaled_bits.min(bits) as i128)
 }
 
 // ============================================================================

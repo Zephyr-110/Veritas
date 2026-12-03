@@ -1,5 +1,4 @@
 use anchor_lang::*;
-use anchor_lang::error::Error;
 use anchor_lang::prelude::Pubkey;
 use crate::state::*;
 use fixed::types::I80F48;

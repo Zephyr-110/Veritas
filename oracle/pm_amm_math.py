@@ -243,11 +243,9 @@ def accrue(
             "last_ts": clamped,
         }
     t_rem_old = end_ts - last_ts
-    l_old = l_effective(l_zero, t_rem_old)
-    l_new = l_effective(l_zero, t_rem_new)
-    raw_p = price_from_reserves(reserve_yes, reserve_no, l_old)
-    price = min(max(raw_p, PRICE_LO), PRICE_HI)
-    x_new, y_new = reserves_from_price(price, l_new)
+    scale = math.sqrt(t_rem_new / t_rem_old)
+    x_new = min(reserve_yes, reserve_yes * scale)
+    y_new = min(reserve_no, reserve_no * scale)
     yes_released = max(reserve_yes - x_new, 0.0)
     no_released = max(reserve_no - y_new, 0.0)
     return {

@@ -7,7 +7,6 @@ use crate::error::ErrorCode;
 use crate::state::MarketStatus;
 
 use anchor_spl::token_interface::*;
-use fixed::traits::Fixed;
 use fixed::types::I80F48;
 use crate::math::{apply_accrual, compute_accrual};
 
