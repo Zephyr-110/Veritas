@@ -1,7 +1,9 @@
 use anchor_lang::prelude::Pubkey;
 use anchor_lang::InstructionData;
 use litesvm::types::{FailedTransactionMetadata, TransactionMetadata};
-use prediction_market::instructions::{CreateMarketParams, SwapParams, UserBetOnParams};
+use prediction_market::instructions::{
+    CreateMarketParams, ExitToCollateralParams, SwapParams, UserBetOnParams,
+};
 use prediction_market::state::MarketOutcome;
 use solana_instruction::Instruction;
 
@@ -383,6 +385,95 @@ impl Env {
             .data(),
         };
         self.send_market(&[ix], &[&user.kp]);
+    }
+
+    pub fn exit_to_collateral(
+        &mut self,
+        keys: &MarketKeys,
+        user: &Actor,
+        amount_in: u64,
+        swap_amount: u64,
+        token_type: MarketOutcome,
+    ) {
+        self.exit_to_collateral_raw(keys, user, amount_in, swap_amount, token_type, 1)
+            .unwrap_or_else(|e| {
+                panic!(
+                    "exit_to_collateral failed: {:?}\n{}",
+                    e.err,
+                    e.meta.logs.join("\n")
+                )
+            });
+        self.ops += 1;
+    }
+
+    pub fn exit_to_collateral_raw(
+        &mut self,
+        keys: &MarketKeys,
+        user: &Actor,
+        amount_in: u64,
+        swap_amount: u64,
+        token_type: MarketOutcome,
+        min_out: u64,
+    ) -> Result<TransactionMetadata, FailedTransactionMetadata> {
+        let token_mint = match token_type {
+            MarketOutcome::Yes => keys.no_mint,
+            MarketOutcome::No => keys.yes_mint,
+        };
+        self.exit_to_collateral_raw_accounts(
+            keys,
+            user,
+            ata(user.pk(), self.mint),
+            keys.vault,
+            ata(user.pk(), token_mint),
+            amount_in,
+            swap_amount,
+            token_type,
+            min_out,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn exit_to_collateral_raw_accounts(
+        &mut self,
+        keys: &MarketKeys,
+        user: &Actor,
+        collateral_ata: Pubkey,
+        vault: Pubkey,
+        token_ata: Pubkey,
+        amount_in: u64,
+        swap_amount: u64,
+        token_type: MarketOutcome,
+        min_out: u64,
+    ) -> Result<TransactionMetadata, FailedTransactionMetadata> {
+        let ix = Instruction {
+            program_id: addr(PROGRAM_ID),
+            accounts: vec![
+                meta(user.pk(), true, true),
+                meta(keys.market, true, false),
+                meta(collateral_ata, true, false),
+                meta(self.mint, false, false),
+                meta(vault, true, false),
+                meta(keys.yes_mint, true, false),
+                meta(keys.no_mint, true, false),
+                meta(token_ata, true, false),
+                meta(keys.yes_pool, true, false),
+                meta(keys.no_pool, true, false),
+                meta(CLOCK_ID, false, false),
+                meta(ATA_PROGRAM, false, false),
+                meta(TOKEN_PROGRAM, false, false),
+                meta(SYSTEM_PROGRAM, false, false),
+            ],
+            data: prediction_market::instruction::ExitToCollateral {
+                param: ExitToCollateralParams {
+                    min_out,
+                    amount_in,
+                    swap_amount,
+                    token_type,
+                },
+            }
+            .data(),
+        };
+        self.send_raw(&[ix], &[&user.kp])
     }
 
     pub fn withdraw(&mut self, keys: &MarketKeys, lp: &Actor, shares: u64) {

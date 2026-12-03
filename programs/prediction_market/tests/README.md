@@ -3,7 +3,7 @@
 Live net for the on-chain program. `npm test` and `anchor test` run:
 
 ```
-cargo test -p prediction_market --lib --test spec_scenarios --test econ_settlement --test ocr2_settle -- --test-threads=1
+cargo test -p prediction_market --lib --test spec_scenarios --test econ_settlement --test ocr2_settle --test exit_to_collateral -- --test-threads=1
 ```
 
 Needs `target/deploy/prediction_market.so` built with `cargo build-sbf --arch v0`. `harness/util.rs` automatically checks `target/deploy/prediction_market.so` mtime against `programs/prediction_market/Cargo.toml` and `programs/prediction_market/src/**/*.rs` (and panics if stale; set `PM_ALLOW_STALE_SO=1` to bypass). Python (`PYTHON`, `PATH`, or standard Windows `%LOCALAPPDATA%` Python installs) is required for B1/B2 and other `protocol_sim` comparisons.
@@ -15,6 +15,8 @@ Needs `target/deploy/prediction_market.so` built with `cargo build-sbf --arch v0
 - `spec_scenarios.rs` — instruction scenarios, fees, feed binding, math vectors, CU
 - `econ_settlement.rs` — settlement boundaries and economic-security gate
 - `ocr2_settle.rs` — captured Chainlink transmits: verification, round adjacency, snapshot certification, and payout on that path
+- `exit_to_collateral.rs` — single-side early exit (`exit_to_collateral`): parity with `swap + merge_token`, under/over-swap dust & LP excess accrual, fresh-wallet `init_if_needed`, CU ceiling, and negative gates
+- `cu_profile.rs` — opt-in (`#[ignore]`) differential CU profiler isolating `compute_accrual` overhead
 - repo-root `oracle/pm_amm_math.py` and `oracle/protocol_sim.py` — independent expected values
 
 Spec and econ do not claim to be live Chainlink bytes. `ocr2_settle` does. Both go through `resolve_market`.
@@ -36,7 +38,7 @@ A green run means settlement and economic security hold against the README spec:
   - `assert_walk_ok(max_surplus, max_deficit)`: separates signed pool surplus from dangerous `book + pending > phys` deficits — `p_random_walk_invariants` `(11.0, 2.0)`, `e_walk_open_backing_then_settle_and_claim` `(9.0, 2.0)`, and `e_warped_multi_lp_walk_full_exit_and_claim` `(30.0, 3.0)`.
 - B1 vs Python: bet output exact, bet reserve-step <= 0.002, chain vs crate quote exact. Swaps under 1,000 tokens stay within 1 token (reserve-step <= 1.5). The tail swap (~4e5 out) may differ by at most 22 tokens and 8e-5 relative; that gap is python float versus I80F48, and the relative cap is what stops it from hiding a small-swap bug. Withdraw reserve-step <= 2.
 - B2 aging <= 0.05 (measured 0.014). Near-the-money reserves in `c_swap` / partial withdraw <= 0.05. Integer payouts that matched exactly are asserted exactly; a 1-token floor difference on LP withdraw stays at 1.
-- CU ceilings (LiteSVM local simulation): create < 450k, bet < 400k, swap < 300k. On-chain Devnet measurements differ — a `user_bet_on` transaction measures roughly 540,000–560,000 CU on Devnet (see root README).
+- CU ceilings (LiteSVM local simulation): create < 450k, bet < 400k, exit_to_collateral < 400k, swap < 300k. On-chain Devnet measurements differ — a `user_bet_on` transaction measures roughly 540,000–560,000 CU on Devnet (see root README).
 
 ## Notes
 

@@ -9,6 +9,7 @@ pub mod get_collateral;
 pub mod void_market;
 pub mod burn_accounts;
 pub mod take_snapshot;
+pub mod exit_to_collateral;
 
 pub use create_market::*;
 pub use add_liquidity::*;
@@ -21,3 +22,4 @@ pub use get_collateral::*;
 pub use void_market::*;
 pub use burn_accounts::*;
 pub use take_snapshot::*;
+pub use exit_to_collateral::*;

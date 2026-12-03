@@ -64,4 +64,8 @@ pub mod prediction_market {
     pub fn take_snapshot(ctx: Context<TakeSnapshot>) -> Result<()> {
         instructions::take_snapshot(ctx)
     }
+
+    pub fn exit_to_collateral(ctx: Context<ExitToCollateral>, param: ExitToCollateralParams) -> Result<()> {
+        instructions::exit_to_collateral(ctx, param)
+    }
 }
