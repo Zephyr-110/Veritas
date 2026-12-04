@@ -17,7 +17,7 @@ Veritas started in late October 2026; the core protocol — market lifecycle, tr
 
 - **Dec 1** — frontend cold-start and intro rework; pitch and technical films shot from the live venue.
 - **Dec 2** — dedicated mobile layout for every route, Android Mobile Wallet Adapter support, LP pending amounts on the live-accrual basis.
-- **Dec 3–8** — split third-party pm-AMM notices into `THIRD_PARTY_NOTICES.md` with standard MIT `LICENSE`; switched `scripts/settle.js` to expiry-anchored time-windowed OCR2 lookup (recovering pairs >24h past expiry with explicit lookback diagnostics); streamlined the create → copy link → auto-settle → Ruling Evidence flow across desktop and mobile; rewrote `compute_accrual` to direct `sqrt(t_rem)` reserve scaling (cutting Devnet `user_bet_on` CU roughly in half and syncing TS/Python mirrors); added atomic single-side `exit_to_collateral` and the frontend `Sell` tab (wallet & sandbox), deployed via same-ID Devnet upgrade (slot `529050108`).
+- **Dec 3–8** — split third-party pm-AMM notices into `THIRD_PARTY_NOTICES.md` with standard MIT `LICENSE`; switched `scripts/settle.js` to expiry-anchored time-windowed OCR2 lookup (recovering pairs >24h past expiry with explicit lookback diagnostics); streamlined the create → copy link → auto-settle → Ruling Evidence flow across desktop and mobile; rewrote `compute_accrual` to direct `sqrt(t_rem)` reserve scaling (cutting Devnet `user_bet_on` CU roughly in half and syncing TS/Python mirrors); added atomic single-side `exit_to_collateral` and the frontend `Sell` tab (wallet & sandbox), deployed via same-ID Devnet upgrade (slot `529050108`); hardened frontend connection stability, Below-market chart polarity, create-page threshold precision, mobile portfolio status, and settlement-evidence cache retry.
 - **Dec 1–8** — the venue runs at full cadence on devnet (15-minute markets around the clock, a daily 24-hour market, sandbox on demand) and stays live through judging, every settlement inspectable on-chain.
 
 ![Veritas homepage with live Chainlink prices and the sandbox entry point](app/public/veritas-home.png)
@@ -201,7 +201,7 @@ cp .env.example .env.local   # optional; defaults target Solana Devnet
 npm run dev                  # start Next.js dev server on http://localhost:3000
 npm run typecheck            # TypeScript check (tsc --noEmit)
 npm run lint                 # ESLint check (eslint .)
-npm run test:coverage        # Run all Vitest suites (519 tests + 4 opt-in devnet checks) with v8 coverage gates
+npm run test:coverage        # Run all Vitest suites (527 tests + 4 opt-in devnet checks) with v8 coverage gates
 ```
 
 From the repository root, `scripts/` also includes **6 `node --test` suites (63 tests)** (`scripts/settle.test.js`, `scripts/db.test.js`, and `scripts/sandbox/*.test.js`).

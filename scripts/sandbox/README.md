@@ -5,7 +5,7 @@ Standalone Node 22 scripts (`tick.js`, `daily.js`, and `settle-all.js`) for runn
 ## Architecture
 
 1. **`tick.js` (15-Minute Market Keeper + Self-Sweep Settler)**
-   - Maintains 4 staggered **15-minute** (`900s`) deep devnet markets (`150 USDT` seed + `2 USDT` alternating initial trade) across `BTC/USD`, `ETH/USD`, `SOL/USD`, and `LINK/USD` at `:00`, `:04`, `:08`, and `:12` offsets (`-5s` before the minute boundary).
+   - Maintains staggered **15-minute** (`900s`) deep devnet markets (4 slots by default across `BTC/USD`, `ETH/USD`, `SOL/USD`, and `LINK/USD` at `floor(slotIndex * duration / totalSlots)` offsets — `0s`, `3m45s`, `7m30s`, `11m15s`, `-5s` before the slot boundary; configurable via `SANDBOX_SLOTS` and `--plan-only`), seeded with randomized **`120–180 USDT`** liquidity (`~150 USDT` mean) + `2 USDT` alternating initial trade.
    - Because each asset resolves in its staggered slot, one deep 15-minute market finishes every **3–4 minutes** while preserving continuous front-page depth.
    - Execution order per tick:
      1. Batch-sync status of all tracked `open` markets (`getMultipleAccountsInfo`), detach pre-expiry `settle.js --watch <feed>` workers (~10s before `endTs`, via `expiry-watch.js`), and immediately **self-sweep** any tracked expired `open` markets via detached `settle.js` workers (targeting ~1 minute post-expiry settlement even if a watch window was missed). Inside the open ±10-second window, a watch worker also witnesses the pre-expiry feed counter and its first post-expiry successor.
@@ -24,7 +24,7 @@ Standalone Node 22 scripts (`tick.js`, `daily.js`, and `settle-all.js`) for runn
 
 ## Server Layout
 
-Both scripts run directly with Node 22 using the root `node_modules` (`@coral-xyz/anchor`, `@solana/spl-token`, `@solana/web3.js`) and repo files (`scripts/settle.js`, `app/src/idl/prediction_market.json`).
+All three scripts run directly on Node 22+ using the root `node_modules` (`@coral-xyz/anchor`, `@solana/spl-token`, `@solana/web3.js`) and repo files (`scripts/settle.js`, `app/src/idl/prediction_market.json`).
 
 If copying outside a full repo checkout onto an Ubuntu VPS:
 
@@ -60,16 +60,20 @@ node scripts/sandbox/settle-all.js --self-check
 | `PROGRAM_ID` | `CYVpaizqcMaoqPfBaMABPAH3xpPaC6iCuWiViXjeHuER` | Veritas Anchor program ID |
 | `COLLATERAL_MINT` | `CtiAxpKmXtK2bupa59GN6GPYXQiPPYUfSqnY1pgMD7QG` | Test USDT mint (6 decimals) |
 | `SANDBOX_ASSETS` | `btc,eth,sol,link` | Comma-separated staggered feeds |
+| `SANDBOX_SLOTS` | `assets.length` (`4`) | Total staggered slots across the duration grid (`>= assets.length`) |
 | `SANDBOX_DURATION_SEC` | `900` | Market duration in seconds (`900` = 15 min) |
-| `SANDBOX_SEED_USDT` | `150` | Initial LP seed liquidity in USDT per market |
+| `SANDBOX_SEED_USDT` | `150` | Target mean initial LP seed liquidity in USDT per market |
+| `SANDBOX_SEED_MIN_USDT` | `120` (`0.8 × seed`) | Minimum randomized seed liquidity in USDT |
+| `SANDBOX_SEED_MAX_USDT` | `180` (`1.2 × seed`) | Maximum randomized seed liquidity in USDT |
 | `SANDBOX_BET_USDT` | `2` | Alternating initial `YES`/`NO` trade in USDT |
 | `SANDBOX_TITLE` | _(per-asset default)_ | Optional title override (single-asset mode only, `<= 64` UTF-8 bytes) |
 | `SANDBOX_STATE_PATH` | `scripts/sandbox/state.json` | JSON file recording markets created by `tick.js` |
+| `SANDBOX_SETTLE_MAX_PER_TICK` | `4` | Max expired line markets woken per tick |
 | `SANDBOX_RECYCLE_FUNDS` | `true` | Withdraw settled LP, redeem winnings, close empty ATAs |
 | `SANDBOX_DAILY_MAX_MARKETS` | `0` | UTC daily creation cap (`0` = unlimited) |
 | `SANDBOX_MIN_SOL_LAMPORTS` | `30000000` | Minimum SOL guard (`0.03 SOL`); when below threshold, skips creation only while still settling & recycling |
 | `SANDBOX_ACTIVE_FILE` | _(empty)_ | Optional JSON `{ "lastActiveTs": <unix_sec> }` gating creation |
-| `SANDBOX_ACTIVE_WINDOW_SEC` | `3600` | Activity window duration if `SANDBOX_ACTIVE_FILE` is set |
+| `SANDBOX_ACTIVE_WINDOW_SEC` | `3600` (`1800` in `daily.js`) | Activity window duration if `SANDBOX_ACTIVE_FILE` is set |
 | `SETTLE_SCRIPT_PATH` | `../settle.js` | Explicit path to `scripts/settle.js` |
 | `IDL_PATH` | `../../app/src/idl/prediction_market.json` | Explicit path to Anchor IDL |
 

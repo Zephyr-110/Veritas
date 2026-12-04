@@ -30,9 +30,9 @@ Protocol mechanics and on-chain constants are documented in the [root README](..
 
 ```text
 app/src/
-├── app/                   # Next.js App Router pages & API routes (/, /markets, /markets/[address], /create, /me, /help, /api/markets, /api/evidence/[address], /api/positions, /api/faucet, /api/faucet/sandbox)
-├── components/            # TradeDesk, LpDesk, SettleDesk, MarketCard, MarketTable, PriceTape, UI primitives
-├── hooks/                 # React Query & RPC hooks (useMarkets, useMarket, useFeeds, useProgram, useNow)
+├── app/                   # Next.js App Router pages & API routes (/, /markets, /markets/[address], /m/[address], /create, /me, /help, /api/markets, /api/evidence/[address], /api/positions, /api/faucet, /api/faucet/sandbox, /api/sandbox/activate)
+├── components/            # TradeDesk, LpDesk, SettleDesk, RulingEvidence, MarketCard, MarketTable, PriceTape, mobile shells, UI primitives
+├── hooks/                 # React Query & RPC hooks (useMarkets, useMarket, useFeeds, useProgram, useWalletBalance, useBalanceVisibility, useNow)
 ├── i18n/                  # Bilingual store, parity assertions, and LocaleProvider
 ├── idl/                   # Generated Anchor IDL (prediction_market.json & .ts)
 ├── lib/                   # Borsh codecs, PDA derivations, pm-AMM quoting, Chainlink OCR2 & report discovery
@@ -71,7 +71,7 @@ npm run test:coverage      # Run all suites with v8 coverage report & threshold 
 npm run test:watch         # Watch mode for local development
 ```
 
-### Coverage Overview (519 Tests + 4 Opt-In Devnet Checks; plus 6 `scripts/` `node --test` Suites / 63 Tests)
+### Coverage Overview (527 Tests + 4 Opt-In Devnet Checks; plus 6 `scripts/` `node --test` Suites / 63 Tests)
 
 | Area | What Is Verified |
 | :--- | :--- |
@@ -79,7 +79,7 @@ npm run test:watch         # Watch mode for local development
 | **Codecs & Fixed-Point Math** | Borsh account decoders (`Market`, `LpPosition`, `MarketSnapshot`), variable-length `Option<MarketOutcome>` layout shift trap, and 5,000-sample `I80F48` rational precision checks (`codec.test.ts`). |
 | **Instructions & PDAs** | PDA determinism (`pdas.test.ts`), all 12 instruction builders including Token-2022 ATA derivation and `hasSnapshot` handling (`instructions.test.ts`), and RPC account aggregation (`markets.test.ts`). The on-chain program intentionally restricts market collateral to standard SPL Token mints; the client instruction builder's Token-2022 ATA derivation compatibility operates at a separate layer and does not conflict. |
 | **Domain Helpers & i18n** | pm-AMM quoting & slippage (`quote.test.ts`), 36 Anchor error mappings (`errors.test.ts`), time-window boundary flips (`markets.test.ts`), display formatting (`display.test.ts`, `format.test.ts`, `feeds.test.ts`), candle windows (`chart.test.ts`), and EN/ZH key parity (`store.test.ts`). |
-| **UI & Desk Components** | `TradeDesk`, `LpDesk`, `SettleDesk`, `MarketCard`, and core `ui` primitives (`*.test.tsx`). |
+| **UI & Desk Components** | `TradeDesk`, `LpDesk`, `SettleDesk`, `RulingEvidence`, `PriceChartCard`, `MarketCard`, `Providers`, `GuestSession`, mobile shells/sheets, and core `ui` primitives (`*.test.tsx`). |
 
 Minimum coverage thresholds configured in [`vitest.config.ts`](vitest.config.ts): **52% statements · 55% branches · 54% functions · 53% lines**.
 
