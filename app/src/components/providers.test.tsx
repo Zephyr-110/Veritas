@@ -516,4 +516,77 @@ describe("ToastViewport and desktop wallet isolation", () => {
     expect(typeof navMock.lastAutoConnect).toBe("function");
     expect(rendersAfterMount).toBe(1);
   });
+
+  it("renders Phantom MWA reauth recovery guidance with browse link, Solflare hint, and raw error while leaving regular error toasts untouched", async () => {
+    const browseUrl =
+      "https://phantom.app/ul/browse/https%3A%2F%2Fveritas.zephyr110.com%2Fmarkets%2Fabc?ref=https://veritas.zephyr110.com";
+    const rawDetail =
+      "钱包会话已过期或签名前重授权失败，请重新连接后重试。 [MwaReauthClearedError(code=ERROR_REAUTH_CLEARED): reauth failed (uriBase=phantom.app) <- SolanaMobileWalletAdapterProtocolError(code=-1): authorization request failed]";
+
+    function RecoveryProbe() {
+      const { push } = useToasts();
+      return (
+        <div>
+          <button
+            type="button"
+            onClick={() =>
+              push("err", "买入 YES失败", rawDetail, undefined, {
+                marketAddress: "MKT_PHANTOM",
+                action: "bet",
+                recovery: {
+                  kind: "phantom-mwa-reauth",
+                  browseUrl,
+                },
+              })
+            }
+          >
+            push-phantom-recovery
+          </button>
+          <button
+            type="button"
+            onClick={() => push("err", "普通错误", "errors.rejected")}
+          >
+            push-normal-err
+          </button>
+        </div>
+      );
+    }
+
+    setLocale("zh");
+    render(
+      <Providers initialIsMobile={true}>
+        <RecoveryProbe />
+      </Providers>
+    );
+
+    await act(async () => {
+      screen.getByRole("button", { name: "push-phantom-recovery" }).click();
+    });
+
+    const card = screen.getByTestId("phantom-mwa-reauth-guidance");
+    expect(card).toHaveTextContent("买入 YES失败");
+    const openLink = screen.getByTestId("phantom-open-in-app-link");
+    expect(openLink).toHaveTextContent("在 Phantom 中打开本站");
+    expect(openLink).toHaveAttribute("href", browseUrl);
+    expect(screen.getByTestId("phantom-solflare-hint")).toHaveTextContent(
+      "也可改用 Solflare 连接（已实测可正常签名）。"
+    );
+    expect(screen.getByTestId("phantom-reauth-raw-error")).toHaveTextContent(
+      "SolanaMobileWalletAdapterProtocolError(code=-1): authorization request failed"
+    );
+
+    // Dismissing via close button removes the guidance card
+    await act(async () => {
+      screen.getByRole("button", { name: "关闭" }).click();
+    });
+    expect(screen.queryByTestId("phantom-mwa-reauth-guidance")).toBeNull();
+
+    // Regular error toast remains pure error without Phantom guidance controls
+    await act(async () => {
+      screen.getByRole("button", { name: "push-normal-err" }).click();
+    });
+    expect(screen.queryByTestId("phantom-mwa-reauth-guidance")).toBeNull();
+    expect(screen.queryByTestId("phantom-open-in-app-link")).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("普通错误");
+  });
 });

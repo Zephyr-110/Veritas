@@ -25,6 +25,11 @@ export type AppSettings = {
 
 export type ToastKind = "info" | "ok" | "err";
 
+export type ToastRecovery = {
+  kind: "phantom-mwa-reauth";
+  browseUrl: string;
+};
+
 export type ToastItem = {
   id: number;
   kind: ToastKind;
@@ -33,6 +38,7 @@ export type ToastItem = {
   href?: string;
   marketAddress?: string;
   action?: string;
+  recovery?: ToastRecovery;
 };
 
 export type FeedQuote = {

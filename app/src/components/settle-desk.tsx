@@ -34,6 +34,7 @@ import {
   isSubmissionRejection,
 } from "@/lib/errors";
 import { type StraddlingReports, findStraddlingReports, resolveMarketWithChainlink } from "@/lib/resolve";
+import { buildPhantomBrowseUrl, isPhantomMwaReauthRejectedError } from "@/lib/mwa";
 import { prefetchLatestBlockhash, type SendWalletLike } from "@/lib/send";
 import { useProgram } from "@/hooks/use-program";
 import { useNow } from "@/hooks/use-now";
@@ -568,13 +569,22 @@ function ResolveButton({ market, disabled }: { market: MarketView; disabled: boo
         retryToastId = null;
       }
       logTxErrorOnce("resolve", err);
-      const rejected = isSubmissionRejection(err);
+      const isPhantomReauth = isMwaWallet && isPhantomMwaReauthRejectedError(err);
+      const rejected = isSubmissionRejection(err) || isPhantomReauth;
       push(
         rejected ? "err" : "info",
         rejected ? t("tx.failed", { label }) : label,
         formatSigningErrorDetail(err, t),
         undefined,
-        toastMeta
+        isPhantomReauth
+          ? {
+              ...toastMeta,
+              recovery: {
+                kind: "phantom-mwa-reauth",
+                browseUrl: buildPhantomBrowseUrl(),
+              },
+            }
+          : toastMeta
       );
     } finally {
       setBusy(false);

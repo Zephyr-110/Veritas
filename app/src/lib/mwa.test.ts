@@ -22,14 +22,18 @@ import {
   VERITAS_MWA_IDENTITY,
   WALLET_NAME_STORAGE_KEY,
   autoConnectMobileWallet,
+  buildPhantomBrowseUrl,
   captureNextMicrotaskErrorCause,
   createAndroidWallets,
   createResilientMwaAuthorizationCache,
   encodeBase58,
   ensureMwaUserActivation,
+  extractMwaUriBaseFromError,
   installAndroidLoopbackFetchCompat,
   isAndroidBrowser,
   isAndroidWebView,
+  isPhantomMwaReauthRejectedError,
+  isPhantomMwaUriBase,
   isSolanaMobileWebShell,
   markUserWalletSelect,
   mwaChainForCluster,
@@ -1291,5 +1295,99 @@ describe("Android Mobile Wallet Adapter (MWA) helpers", () => {
         value: origFetch,
       });
     }
+  });
+
+  it("identifies Phantom MWA reauth code=-1 failures exclusively and builds Phantom browse URLs accurately", () => {
+    expect(isPhantomMwaUriBase("https://phantom.app/ul/v1/")).toBe(true);
+    expect(isPhantomMwaUriBase("https://www.phantom.app/ul/v1")).toBe(true);
+    expect(isPhantomMwaUriBase("https://phantom.com/ul/v1/")).toBe(true);
+    expect(isPhantomMwaUriBase("phantom.app")).toBe(true);
+    expect(isPhantomMwaUriBase("phantom://v1")).toBe(true);
+    expect(isPhantomMwaUriBase("https://solflare.com/ul/v1/")).toBe(false);
+    expect(isPhantomMwaUriBase("solflare.com")).toBe(false);
+    expect(isPhantomMwaUriBase("https://evilphantom.app/ul/v1/")).toBe(false);
+    expect(isPhantomMwaUriBase("none")).toBe(false);
+    expect(isPhantomMwaUriBase("")).toBe(false);
+    expect(isPhantomMwaUriBase(null)).toBe(false);
+
+    const targetUrl = "https://veritas.zephyr110.com/markets/4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T?side=yes";
+    expect(buildPhantomBrowseUrl(targetUrl)).toBe(
+      `https://phantom.app/ul/browse/${encodeURIComponent(targetUrl)}?ref=https://veritas.zephyr110.com`
+    );
+    expect(buildPhantomBrowseUrl()).toBe(
+      `https://phantom.app/ul/browse/${encodeURIComponent("https://veritas.zephyr110.com/")}?ref=https://veritas.zephyr110.com`
+    );
+
+    const protoMinusOne = Object.assign(new Error("authorization request failed"), {
+      name: "SolanaMobileWalletAdapterProtocolError",
+      code: -1,
+    });
+    const protoMinusTwo = Object.assign(new Error("not signed"), {
+      name: "SolanaMobileWalletAdapterProtocolError",
+      code: -2,
+    });
+
+    // Phantom MWA + MwaReauthClearedError + upstream code=-1 -> TRUE (both via walletUriBase and via diag uriBase=)
+    const phantomReauthByProp = new MwaReauthClearedError(
+      "reauth failed (elapsed=1500ms,leave=1,hide=1,chain=solana:devnet,uriBase=none) (ERROR_REAUTH_CLEARED)",
+      { cause: protoMinusOne, walletUriBase: "https://phantom.app/ul/v1/" }
+    );
+    expect(extractMwaUriBaseFromError(phantomReauthByProp)).toBe("https://phantom.app/ul/v1/");
+    expect(isPhantomMwaReauthRejectedError(phantomReauthByProp)).toBe(true);
+
+    const phantomReauthByDiag = new MwaReauthClearedError(
+      "reauth failed (elapsed=1500ms,leave=1,hide=1,chain=solana:devnet,uriBase=phantom.app,tok=1) (ERROR_REAUTH_CLEARED)",
+      { cause: protoMinusOne }
+    );
+    expect(isPhantomMwaReauthRejectedError(phantomReauthByDiag)).toBe(true);
+
+    // Wrapped inside WalletSignTransactionError -> still TRUE
+    const wrappedPhantomReauth = Object.assign(new Error("reauth failed"), {
+      name: "WalletSignTransactionError",
+      error: phantomReauthByDiag,
+    });
+    expect(isPhantomMwaReauthRejectedError(wrappedPhantomReauth)).toBe(true);
+
+    // Solflare MWA + MwaReauthClearedError + code=-1 -> FALSE
+    const solflareReauth = new MwaReauthClearedError(
+      "reauth failed (chain=solana:devnet,uriBase=solflare.com,tok=1) (ERROR_REAUTH_CLEARED)",
+      { cause: protoMinusOne, walletUriBase: "https://solflare.com/ul/v1/" }
+    );
+    expect(isPhantomMwaReauthRejectedError(solflareReauth)).toBe(false);
+
+    // Unknown/missing uriBase -> FALSE
+    const unknownUriReauth = new MwaReauthClearedError(
+      "reauth failed (chain=solana:devnet,uriBase=none,tok=1) (ERROR_REAUTH_CLEARED)",
+      { cause: protoMinusOne }
+    );
+    expect(isPhantomMwaReauthRejectedError(unknownUriReauth)).toBe(false);
+
+    // Phantom MWA + MwaReauthClearedError WITHOUT code=-1 -> FALSE
+    const phantomReauthNoCause = new MwaReauthClearedError(
+      "reauth failed (chain=solana:devnet,uriBase=phantom.app,tok=1) (ERROR_REAUTH_CLEARED)",
+      { walletUriBase: "https://phantom.app/ul/v1/" }
+    );
+    expect(isPhantomMwaReauthRejectedError(phantomReauthNoCause)).toBe(false);
+
+    const phantomReauthCodeMinusTwo = new MwaReauthClearedError(
+      "reauth failed (chain=solana:devnet,uriBase=phantom.app,tok=1) (ERROR_REAUTH_CLEARED)",
+      { cause: protoMinusTwo, walletUriBase: "https://phantom.app/ul/v1/" }
+    );
+    expect(isPhantomMwaReauthRejectedError(phantomReauthCodeMinusTwo)).toBe(false);
+
+    // Other error classes (not MwaReauthClearedError) even with code=-1 -> FALSE
+    const notLaunched = new MwaWalletNotLaunchedError(
+      "Mobile wallet app did not open (uriBase=phantom.app) (ERROR_WALLET_NOT_LAUNCHED)",
+      { cause: protoMinusOne }
+    );
+    expect(isPhantomMwaReauthRejectedError(notLaunched)).toBe(false);
+
+    const genericSignErr = Object.assign(new Error("User rejected the request."), {
+      name: "WalletSignTransactionError",
+      cause: protoMinusOne,
+    });
+    expect(isPhantomMwaReauthRejectedError(genericSignErr, { walletUriBase: "https://phantom.app/ul/v1/" })).toBe(
+      false
+    );
   });
 });

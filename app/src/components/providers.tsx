@@ -17,6 +17,7 @@ import { usePathname } from "next/navigation";
 import type { Adapter } from "@solana/wallet-adapter-base";
 import { ConnectionProvider, WalletProvider } from "@solana/wallet-adapter-react";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
+import { ExternalLink, X } from "lucide-react";
 import { Buffer } from "buffer";
 import {
   DEFAULT_CLUSTER,
@@ -30,7 +31,7 @@ import { autoConnectMobileWallet, createAndroidWallets } from "@/lib/mwa";
 import { consumeIntro } from "@/lib/intro";
 import { parsePubkey } from "@/lib/program";
 import { isMarketDetailPathname } from "@/lib/viewport";
-import type { AppSettings, ClusterName, ToastItem, ToastKind } from "@/lib/types";
+import type { AppSettings, ClusterName, ToastItem, ToastKind, ToastRecovery } from "@/lib/types";
 import { LocaleProvider, useT } from "@/i18n/provider";
 import { reportClientDiagOnce } from "@/lib/client-diag";
 import {
@@ -123,6 +124,7 @@ export type ToastOptions = {
   durationMs?: number;
   marketAddress?: string;
   action?: string;
+  recovery?: ToastRecovery;
 };
 
 export type ToastPatch = {
@@ -134,6 +136,7 @@ export type ToastPatch = {
   durationMs?: number;
   marketAddress?: string;
   action?: string;
+  recovery?: ToastRecovery;
 };
 
 type ToastCtx = {
@@ -279,6 +282,7 @@ function ToastProvider({ children }: { children: ReactNode }) {
       const safeDetail = resolveDetail(detail);
       const marketAddress = opts?.marketAddress;
       const action = opts?.action;
+      const recovery = opts?.recovery;
       setToasts((prev) => {
         const base =
           kind === "ok" && marketAddress
@@ -293,10 +297,23 @@ function ToastProvider({ children }: { children: ReactNode }) {
             : prev;
         return [
           ...base.slice(-4),
-          { id, kind, title, detail: safeDetail, href, marketAddress, action },
+          {
+            id,
+            kind,
+            title,
+            detail: safeDetail,
+            href,
+            marketAddress,
+            action,
+            ...(recovery ? { recovery } : {}),
+          },
         ];
       });
-      if (kind === "err") {
+      if (recovery) {
+        if (typeof opts?.durationMs === "number" && Number.isFinite(opts.durationMs) && opts.durationMs > 0) {
+          scheduleToastDismiss(id, opts.durationMs);
+        }
+      } else if (kind === "err") {
         scheduleToastDismiss(id, boundedErrorDuration(opts?.durationMs));
       } else if (!opts?.sticky) {
         scheduleToastDismiss(id, opts?.durationMs ?? DEFAULT_TOAST_MS);
@@ -309,6 +326,7 @@ function ToastProvider({ children }: { children: ReactNode }) {
   const update = useCallback(
     (id: number, patch: ToastPatch) => {
       let resolvedKind: ToastKind | undefined = patch.kind;
+      let resolvedRecovery: ToastRecovery | undefined = patch.recovery;
       setToasts((prev) => {
         const current = prev.find((item) => item.id === id);
         if (!current) return prev;
@@ -316,6 +334,8 @@ function ToastProvider({ children }: { children: ReactNode }) {
         resolvedKind = nextKind;
         const nextMarket = "marketAddress" in patch ? patch.marketAddress : current.marketAddress;
         const nextAction = "action" in patch ? patch.action : current.action;
+        const nextRecovery = "recovery" in patch ? patch.recovery : current.recovery;
+        resolvedRecovery = nextRecovery;
         const nextItem: ToastItem = {
           ...current,
           kind: nextKind,
@@ -324,6 +344,7 @@ function ToastProvider({ children }: { children: ReactNode }) {
           href: "href" in patch ? patch.href : current.href,
           marketAddress: nextMarket,
           action: nextAction,
+          recovery: nextRecovery,
         };
         const out: ToastItem[] = [];
         for (const item of prev) {
@@ -345,7 +366,13 @@ function ToastProvider({ children }: { children: ReactNode }) {
         }
         return out;
       });
-      if (resolvedKind === "err") {
+      if (resolvedRecovery) {
+        if (typeof patch.durationMs === "number" && Number.isFinite(patch.durationMs) && patch.durationMs > 0) {
+          scheduleToastDismiss(id, patch.durationMs);
+        } else {
+          clearToastTimer(id);
+        }
+      } else if (resolvedKind === "err") {
         scheduleToastDismiss(id, boundedErrorDuration(patch.durationMs));
       } else if (patch.sticky) {
         clearToastTimer(id);
@@ -533,6 +560,7 @@ function ToastViewport({
 }) {
   const isMobile = useIsMobile();
   const pathname = usePathname();
+  const t = useT();
   const isDetail = isMobile && isMarketDetailPathname(pathname);
   return (
     <div
@@ -548,6 +576,11 @@ function ToastViewport({
           key={item.id}
           role={item.kind === "err" ? "alert" : "status"}
           aria-live={item.kind === "err" ? "assertive" : "polite"}
+          data-testid={
+            item.recovery?.kind === "phantom-mwa-reauth"
+              ? "phantom-mwa-reauth-guidance"
+              : undefined
+          }
           className={`toast-in pointer-events-auto border px-4 py-3 text-left shadow-glow backdrop-blur-2xl ${
             item.kind === "ok"
               ? "border-[var(--yes-line)] bg-[var(--float-bg)] text-[var(--yes)]"
@@ -556,30 +589,71 @@ function ToastViewport({
                 : "border-[var(--card-line)] bg-[var(--float-bg)] text-[var(--ink)]"
           }`}
         >
-          <button type="button" className="w-full text-left" onClick={() => dismiss(item.id)}>
-            <div className="font-medium">{item.title}</div>
-            {item.detail && !item.href ? (
-              <div
-                className={
-                  item.kind === "err"
-                    ? "mt-1 break-words text-xs text-[var(--no)]/90"
-                    : "mt-1 break-words text-xs text-mute"
-                }
-              >
-                {item.detail}
+          {item.recovery?.kind === "phantom-mwa-reauth" ? (
+            <div className="flex flex-col gap-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="font-medium">{item.title}</div>
+                <button
+                  type="button"
+                  aria-label={t("common.close")}
+                  onClick={() => dismiss(item.id)}
+                  className="-mr-1 -mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center text-[var(--ink-2)] transition-colors hover:text-[var(--ink-strong)]"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden />
+                </button>
               </div>
-            ) : null}
-          </button>
-          {item.href ? (
-            <a
-              href={item.href}
-              target="_blank"
-              rel="noreferrer"
-              className="link-accent mt-2 inline-block text-xs"
-            >
-              {item.detail ?? <ToastLinkFallback />}
-            </a>
-          ) : null}
+              <a
+                href={item.recovery.browseUrl}
+                rel="noopener noreferrer"
+                data-testid="phantom-open-in-app-link"
+                className="btn-primary inline-flex h-9 w-full items-center justify-center gap-1.5 px-3 text-xs font-semibold"
+              >
+                <span>{t("mwa.phantomOpenInApp")}</span>
+                <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden />
+              </a>
+              <p
+                data-testid="phantom-solflare-hint"
+                className="text-xs leading-relaxed text-[var(--ink-2)]"
+              >
+                {t("mwa.phantomTrySolflare")}
+              </p>
+              {item.detail ? (
+                <div
+                  data-testid="phantom-reauth-raw-error"
+                  className="break-words border-t border-[var(--no)]/25 pt-2 text-[11px] leading-relaxed text-[var(--no)]/85"
+                >
+                  {item.detail}
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <>
+              <button type="button" className="w-full text-left" onClick={() => dismiss(item.id)}>
+                <div className="font-medium">{item.title}</div>
+                {item.detail && !item.href ? (
+                  <div
+                    className={
+                      item.kind === "err"
+                        ? "mt-1 break-words text-xs text-[var(--no)]/90"
+                        : "mt-1 break-words text-xs text-mute"
+                    }
+                  >
+                    {item.detail}
+                  </div>
+                ) : null}
+              </button>
+              {item.href ? (
+                <a
+                  href={item.href}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="link-accent mt-2 inline-block text-xs"
+                >
+                  {item.detail ?? <ToastLinkFallback />}
+                </a>
+              ) : null}
+            </>
+          )}
         </div>
       ))}
     </div>

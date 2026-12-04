@@ -2,7 +2,9 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import type { ReactNode } from "react";
 import { act, render, screen, cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { PublicKey } from "@solana/web3.js";
+import { PublicKey, TransactionInstruction } from "@solana/web3.js";
+import { SolanaMobileWalletAdapterWalletName } from "@solana-mobile/wallet-adapter-mobile";
+import { MwaReauthClearedError } from "@/lib/mwa";
 import { LocaleProvider } from "@/i18n/provider";
 import { setLocale } from "@/i18n/store";
 
@@ -14,13 +16,26 @@ const walletState = vi.hoisted(() => ({
   wallets: [] as Array<{ adapter: { name: string; icon?: string }; readyState: string }>,
   select: vi.fn(),
   disconnect: vi.fn(),
+  sendTransaction: undefined as unknown,
+}));
+const toastMocks = vi.hoisted(() => ({
+  push: vi.fn(),
+  dismiss: vi.fn(),
+}));
+const connectionMock = vi.hoisted(() => ({
+  rpcEndpoint: "https://api.devnet.solana.com",
+  getEpochInfo: vi.fn().mockResolvedValue({ epoch: 1 }),
+  getLatestBlockhash: vi.fn().mockResolvedValue({
+    blockhash: "11111111111111111111111111111111",
+    lastValidBlockHeight: 100,
+  }),
 }));
 const bump = vi.hoisted(() => vi.fn());
 const routeState = vi.hoisted(() => ({ pathname: "/markets" }));
 
 vi.mock("@solana/wallet-adapter-react", () => ({
   useWallet: () => walletState,
-  useConnection: () => ({ connection: { getEpochInfo: vi.fn().mockResolvedValue({ epoch: 1 }) } }),
+  useConnection: () => ({ connection: connectionMock }),
   useAnchorWallet: () => null,
 }));
 
@@ -34,7 +49,7 @@ vi.mock("@/components/providers", () => ({
       collateralMint: "",
     },
   }),
-  useToasts: () => ({ push: vi.fn() }),
+  useToasts: () => toastMocks,
 }));
 
 vi.mock("next/navigation", () => ({
@@ -68,6 +83,7 @@ const {
   WalletConnectModal,
   cx,
   openFaucetMenu,
+  useTx,
 } = await import("@/components/ui");
 
 afterEach(() => {
@@ -78,8 +94,12 @@ afterEach(() => {
   routeState.pathname = "/markets";
   walletState.publicKey = null;
   walletState.connected = false;
+  walletState.wallet = null;
   walletState.wallets = [];
+  walletState.sendTransaction = undefined;
   walletState.select.mockReset();
+  toastMocks.push.mockReset();
+  toastMocks.dismiss.mockReset();
   bump.mockReset();
   vi.unstubAllGlobals();
 });
@@ -430,5 +450,105 @@ describe("ui primitives", () => {
     mode = "empty";
     await userEvent.click(capsuleBtn);
     await waitFor(() => expect(screen.queryByTestId("sandbox-quick-jump")).toBeNull());
+  });
+
+  it("useTx 仅在 MWA Phantom 续签被拒（MwaReauthClearedError + 上游 code=-1）时附带出路引导，其他钱包与错误不变", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const signerPk = new PublicKey(Buffer.alloc(32, 7));
+    const dummyIx = new TransactionInstruction({
+      programId: new PublicKey("CYVpaizqcMaoqPfBaMABPAH3xpPaC6iCuWiViXjeHuER"),
+      keys: [],
+      data: Buffer.alloc(0),
+    });
+
+    function TxProbe() {
+      const { run } = useTx();
+      return (
+        <button
+          type="button"
+          onClick={() => void run("买入 YES", async () => [dummyIx], { marketAddress: "MKT1", action: "bet" })}
+        >
+          fire-tx
+        </button>
+      );
+    }
+
+    const protoMinusOne = Object.assign(new Error("authorization request failed"), {
+      name: "SolanaMobileWalletAdapterProtocolError",
+      code: -1,
+    });
+
+    // 1. MWA + Phantom + MwaReauthClearedError + upstream code=-1 -> attaches phantom-mwa-reauth recovery
+    walletState.publicKey = signerPk;
+    walletState.connected = true;
+    walletState.wallet = { adapter: { name: SolanaMobileWalletAdapterWalletName } };
+    walletState.sendTransaction = vi.fn().mockRejectedValue(
+      new MwaReauthClearedError(
+        "reauth failed (chain=solana:devnet,uriBase=phantom.app,tok=1) (ERROR_REAUTH_CLEARED)",
+        { cause: protoMinusOne, walletUriBase: "https://phantom.app/ul/v1/" }
+      )
+    );
+
+    const { rerender } = render(
+      <LocaleProvider>
+        <TxProbe />
+      </LocaleProvider>
+    );
+    await userEvent.click(screen.getByRole("button", { name: "fire-tx" }));
+    await waitFor(() => expect(toastMocks.push).toHaveBeenCalledTimes(1));
+    const firstCall = toastMocks.push.mock.calls[0];
+    expect(firstCall[0]).toBe("err");
+    expect(firstCall[2]).toContain("SolanaMobileWalletAdapterProtocolError(code=-1)");
+    expect(firstCall[4]?.recovery).toEqual({
+      kind: "phantom-mwa-reauth",
+      browseUrl: `https://phantom.app/ul/browse/${encodeURIComponent(window.location.href)}?ref=https://veritas.zephyr110.com`,
+    });
+
+    // 2. MWA + Solflare + MwaReauthClearedError + code=-1 -> NO recovery
+    toastMocks.push.mockReset();
+    walletState.sendTransaction = vi.fn().mockRejectedValue(
+      new MwaReauthClearedError(
+        "reauth failed (chain=solana:devnet,uriBase=solflare.com,tok=1) (ERROR_REAUTH_CLEARED)",
+        { cause: protoMinusOne, walletUriBase: "https://solflare.com/ul/v1/" }
+      )
+    );
+    rerender(
+      <LocaleProvider>
+        <TxProbe />
+      </LocaleProvider>
+    );
+    await userEvent.click(screen.getByRole("button", { name: "fire-tx" }));
+    await waitFor(() => expect(toastMocks.push).toHaveBeenCalledTimes(1));
+    expect(toastMocks.push.mock.calls[0][4]?.recovery).toBeUndefined();
+
+    // 3. MWA + Phantom + user rejected -> NO recovery
+    toastMocks.push.mockReset();
+    walletState.sendTransaction = vi.fn().mockRejectedValue(new Error("User rejected the request."));
+    rerender(
+      <LocaleProvider>
+        <TxProbe />
+      </LocaleProvider>
+    );
+    await userEvent.click(screen.getByRole("button", { name: "fire-tx" }));
+    await waitFor(() => expect(toastMocks.push).toHaveBeenCalledTimes(1));
+    expect(toastMocks.push.mock.calls[0][4]?.recovery).toBeUndefined();
+
+    // 4. Desktop Phantom adapter -> NO recovery even on synthetic MwaReauthClearedError
+    toastMocks.push.mockReset();
+    walletState.wallet = { adapter: { name: "Phantom" } };
+    walletState.sendTransaction = vi.fn().mockRejectedValue(
+      new MwaReauthClearedError(
+        "reauth failed (uriBase=phantom.app) (ERROR_REAUTH_CLEARED)",
+        { cause: protoMinusOne, walletUriBase: "https://phantom.app/ul/v1/" }
+      )
+    );
+    rerender(
+      <LocaleProvider>
+        <TxProbe />
+      </LocaleProvider>
+    );
+    await userEvent.click(screen.getByRole("button", { name: "fire-tx" }));
+    await waitFor(() => expect(toastMocks.push).toHaveBeenCalledTimes(1));
+    expect(toastMocks.push.mock.calls[0][4]?.recovery).toBeUndefined();
   });
 });

@@ -10,7 +10,7 @@ import {
 import { PublicKey, type Connection, type SendOptions, type Transaction, type VersionedTransaction } from "@solana/web3.js";
 import { t } from "@/i18n/store";
 import { reportClientDiag, reportClientDiagOnce } from "@/lib/client-diag";
-import { formatRawSigningError, parseTxError } from "@/lib/errors";
+import { extractErrorCauseChain, formatRawSigningError, parseTxError } from "@/lib/errors";
 import type { ClusterName } from "@/lib/types";
 
 export const VERITAS_MWA_IDENTITY = {
@@ -57,10 +57,110 @@ export class MwaWalletNotLaunchedError extends Error {
 
 export class MwaReauthClearedError extends Error {
   readonly code = "ERROR_REAUTH_CLEARED";
-  constructor(message: string, options?: { cause?: unknown }) {
+  readonly walletUriBase?: string;
+  constructor(message: string, options?: { cause?: unknown; walletUriBase?: string }) {
     super(message, options);
     this.name = "MwaReauthClearedError";
+    if (options?.walletUriBase) {
+      this.walletUriBase = options.walletUriBase;
+    }
   }
+}
+
+export function isPhantomMwaUriBase(uriBase?: string | null): boolean {
+  if (!uriBase || typeof uriBase !== "string") return false;
+  const trimmed = uriBase.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const protocol = parsed.protocol.toLowerCase();
+    if (protocol === "phantom:") return true;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === "phantom.app" ||
+      host.endsWith(".phantom.app") ||
+      host === "phantom.com" ||
+      host.endsWith(".phantom.com")
+    );
+  } catch {
+    const lower = trimmed.toLowerCase();
+    return (
+      lower === "phantom.app" ||
+      lower.endsWith(".phantom.app") ||
+      lower === "phantom.com" ||
+      lower.endsWith(".phantom.com") ||
+      lower.startsWith("phantom:")
+    );
+  }
+}
+
+export function extractMwaUriBaseFromError(err: unknown): string | null {
+  const seen = new WeakSet<object>();
+  const walkObj = (node: unknown, depth: number): string | null => {
+    if (!node || typeof node !== "object" || depth > 8) return null;
+    if (seen.has(node)) return null;
+    seen.add(node);
+    const rec = node as { walletUriBase?: unknown; error?: unknown; cause?: unknown };
+    if (typeof rec.walletUriBase === "string" && rec.walletUriBase.trim()) {
+      return rec.walletUriBase.trim();
+    }
+    if (rec.error && rec.error !== node) {
+      const hit = walkObj(rec.error, depth + 1);
+      if (hit) return hit;
+    }
+    if (rec.cause && rec.cause !== node && rec.cause !== rec.error) {
+      const hit = walkObj(rec.cause, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const explicit = walkObj(err, 0);
+  if (explicit) return explicit;
+
+  const chain = extractErrorCauseChain(err);
+  for (const node of chain) {
+    const m = node.message.match(/\buriBase=([^\s,)]+)/i);
+    if (m && m[1] && m[1] !== "none" && m[1] !== "invalid") {
+      return m[1];
+    }
+  }
+  return null;
+}
+
+export function isPhantomMwaReauthRejectedError(
+  err: unknown,
+  opts?: { walletUriBase?: string | null }
+): boolean {
+  if (!err) return false;
+  const chain = extractErrorCauseChain(err);
+  const hasReauthCleared =
+    err instanceof MwaReauthClearedError ||
+    chain.some(
+      (node) => node.name === "MwaReauthClearedError" || node.code === "ERROR_REAUTH_CLEARED"
+    );
+  if (!hasReauthCleared) return false;
+
+  const hasUpstreamMinusOne = chain.some((node) => node.code === -1 || node.code === "-1");
+  if (!hasUpstreamMinusOne) return false;
+
+  const uriBase =
+    opts && opts.walletUriBase !== undefined
+      ? opts.walletUriBase
+      : extractMwaUriBaseFromError(err);
+  return isPhantomMwaUriBase(uriBase);
+}
+
+export function buildPhantomBrowseUrl(
+  targetUrl?: string,
+  ref: string = VERITAS_MWA_IDENTITY.uri
+): string {
+  const resolvedUrl =
+    targetUrl && targetUrl.trim()
+      ? targetUrl.trim()
+      : typeof window !== "undefined" && window.location?.href
+        ? window.location.href
+        : VERITAS_MWA_IDENTITY.uri;
+  return `https://phantom.app/ul/browse/${encodeURIComponent(resolvedUrl)}?ref=${ref}`;
 }
 
 export function resolveMwaIdentity(): { name: string; uri: string; icon: string } {
@@ -1612,6 +1712,7 @@ export function createAndroidWallets(
   let explicitDisconnectInProgress = false;
   let adapterRef: SolanaMobileWalletAdapter | null = null;
   let lastAuthMeta = `chain=${chain}`;
+  let lastWalletUriBase: string | null = null;
 
   const recordAuthMeta = (raw: unknown) => {
     if (!raw || typeof raw !== "object") return;
@@ -1622,12 +1723,20 @@ export function createAndroidWallets(
       capabilities?: { features?: unknown; supports_sign_and_send_transactions?: unknown };
     };
     let uriHost = "none";
-    if (typeof rec.wallet_uri_base === "string" && rec.wallet_uri_base) {
+    if (typeof rec.wallet_uri_base === "string" && rec.wallet_uri_base.trim()) {
+      const trimmedBase = rec.wallet_uri_base.trim();
+      lastWalletUriBase = trimmedBase;
       try {
-        uriHost = new URL(rec.wallet_uri_base).host || rec.wallet_uri_base;
+        const parsed = new URL(trimmedBase);
+        uriHost =
+          parsed.protocol === "http:" || parsed.protocol === "https:"
+            ? parsed.host || trimmedBase
+            : `${parsed.protocol}//${parsed.host}`;
       } catch {
         uriHost = "invalid";
       }
+    } else {
+      lastWalletUriBase = null;
     }
     const featList = Array.isArray(rec.capabilities?.features)
       ? rec.capabilities.features.filter((f): f is string => typeof f === "string")
@@ -1657,7 +1766,10 @@ export function createAndroidWallets(
         return walletConnectedOrReauth
           ? new MwaReauthClearedError(
               `reauth failed (${diag}) (ERROR_REAUTH_CLEARED)`,
-              capturedCause !== undefined ? { cause: capturedCause } : undefined
+              {
+                ...(capturedCause !== undefined ? { cause: capturedCause } : {}),
+                ...(lastWalletUriBase ? { walletUriBase: lastWalletUriBase } : {}),
+              }
             )
           : new MwaWalletNotLaunchedError(
               `MWA authorization cache cleared before wallet opened (${diag}) (ERROR_WALLET_NOT_LAUNCHED)`
@@ -1693,6 +1805,9 @@ export function createAndroidWallets(
     inFlightAborts,
     (active) => {
       explicitDisconnectInProgress = active;
+      if (active) {
+        lastWalletUriBase = null;
+      }
     },
     () => authorizationResultCache.clear(),
     getDiagMeta

@@ -831,7 +831,9 @@
   "mwa": {
     "relaunchTitle": "Wallet did not open",
     "relaunchBody": "The browser did not open your mobile wallet app. Tap below to launch it directly and sign.",
-    "relaunchAction": "Open wallet"
+    "relaunchAction": "Open wallet",
+    "phantomOpenInApp": "Open this site in Phantom",
+    "phantomTrySolflare": "You can also connect with Solflare instead (verified working for signing)."
   },
   "mobile": {
     "tabHome": "Home",

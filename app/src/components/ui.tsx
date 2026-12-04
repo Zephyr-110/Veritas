@@ -40,7 +40,11 @@ import {
   logTxErrorOnce,
   parseTxError,
 } from "@/lib/errors";
-import { markUserWalletSelect } from "@/lib/mwa";
+import {
+  buildPhantomBrowseUrl,
+  isPhantomMwaReauthRejectedError,
+  markUserWalletSelect,
+} from "@/lib/mwa";
 import { sendIxs, mustWallet, prefetchLatestBlockhash, type SendWalletLike } from "@/lib/send";
 import type { ClusterName } from "@/lib/types";
 import { useI18n, useLocale, useT } from "@/i18n/provider";
@@ -566,9 +570,9 @@ export function useTx() {
   ): Promise<string | null> => {
     setBusy(true);
     let retryToastId: number | null = null;
+    const isMwaWallet = wallet?.adapter?.name === SolanaMobileWalletAdapterWalletName;
     try {
       const hasSendTx = typeof sendTransaction === "function";
-      const isMwaWallet = wallet?.adapter?.name === SolanaMobileWalletAdapterWalletName;
       const txWallet: SendWalletLike | null = anchorWallet
         ? {
             publicKey: anchorWallet.publicKey,
@@ -625,7 +629,22 @@ export function useTx() {
           detail: formatRawSigningError(err),
         });
       }
-      push("err", t("tx.failed", { label }), formatSigningErrorDetail(err, t), undefined, opts);
+      const isPhantomReauth = isMwaWallet && isPhantomMwaReauthRejectedError(err);
+      push(
+        "err",
+        t("tx.failed", { label }),
+        formatSigningErrorDetail(err, t),
+        undefined,
+        isPhantomReauth
+          ? {
+              ...opts,
+              recovery: {
+                kind: "phantom-mwa-reauth",
+                browseUrl: buildPhantomBrowseUrl(),
+              },
+            }
+          : opts
+      );
       return null;
     } finally {
       setBusy(false);

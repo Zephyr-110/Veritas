@@ -831,7 +831,9 @@
   "mwa": {
     "relaunchTitle": "未能拉起钱包",
     "relaunchBody": "浏览器未能自动唤起手机钱包应用，请点击下方按钮重新拉起钱包签名。",
-    "relaunchAction": "重新拉起钱包"
+    "relaunchAction": "重新拉起钱包",
+    "phantomOpenInApp": "在 Phantom 中打开本站",
+    "phantomTrySolflare": "也可改用 Solflare 连接（已实测可正常签名）。"
   },
   "mobile": {
     "tabHome": "首页",
