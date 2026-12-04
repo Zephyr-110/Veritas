@@ -45,7 +45,7 @@ import { prefetchLatestBlockhash } from "@/lib/send";
 import { chartPair } from "@/lib/chart";
 import type { Side } from "@/lib/types";
 import { AssetBadge } from "@/components/asset-badge";
-import { TradeDesk } from "@/components/trade-desk";
+import { TradeDesk, type TradeDeskTab } from "@/components/trade-desk";
 import { LiquidityCard, PriceChartCard } from "@/components/market-visuals";
 import { LpDesk } from "@/components/lp-desk";
 import { SettleDesk } from "@/components/settle-desk";
@@ -74,7 +74,7 @@ type Spot = { price: number; publishTime: number | null } | null;
 type DetailTab = "overview" | "liquidity" | "position" | "chain";
 type ActiveSheet =
   | null
-  | { kind: "trade"; desk: "trade" | "lp"; side: Side }
+  | { kind: "trade"; desk: "trade" | "lp"; tab: TradeDeskTab; side: Side }
   | { kind: "settle" }
   | { kind: "lpWithdraw" };
 
@@ -324,12 +324,18 @@ function MobileMyPositionBanner({
   market,
   position,
   now,
+  canTradeLive,
+  onOpenSell,
+  onOpenSwap,
   onOpenSettle,
   showClaimShortcut,
 }: {
   market: MarketView;
   position: UserPosition;
   now: number;
+  canTradeLive: boolean;
+  onOpenSell?: (side: Side) => void;
+  onOpenSwap?: (targetSide: Side) => void;
   onOpenSettle?: () => void;
   showClaimShortcut: boolean;
 }) {
@@ -352,6 +358,8 @@ function MobileMyPositionBanner({
     { status: market.status, winner: market.winner, yesPrice: liveYesPrice },
     position
   );
+  const defaultSellSide: Side = position.yes > 0n ? "yes" : "no";
+  const defaultSwapTargetSide: Side = position.yes > 0n ? "no" : "yes";
 
   return (
     <div
@@ -362,15 +370,37 @@ function MobileMyPositionBanner({
         <span className="section-title">
           <StableText k="market.myPosition" />
         </span>
-        {showClaimShortcut && onOpenSettle ? (
-          <button
-            type="button"
-            onClick={onOpenSettle}
-            className="text-xs font-semibold text-[var(--yes)] underline underline-offset-2"
-          >
-            <StableText k="settle.collect" />
-          </button>
-        ) : null}
+        <div className="flex items-center gap-2">
+          {canTradeLive && hasBet(position) && onOpenSell ? (
+            <button
+              type="button"
+              data-testid="mobile-position-sell-cta"
+              onClick={() => onOpenSell(defaultSellSide)}
+              className="border border-[var(--line)] bg-[var(--seg-bg)] px-2.5 py-1 text-xs font-medium text-[var(--ink-strong)] active:bg-[var(--seg-thumb)]"
+            >
+              <StableText k="trade.sell" align="center" />
+            </button>
+          ) : null}
+          {canTradeLive && hasBet(position) && onOpenSwap ? (
+            <button
+              type="button"
+              data-testid="mobile-position-swap-cta"
+              onClick={() => onOpenSwap(defaultSwapTargetSide)}
+              className="border border-[var(--hair)] bg-[var(--seg-bg)] px-2.5 py-1 text-xs font-medium text-[var(--ink-2)] active:bg-[var(--seg-thumb)]"
+            >
+              <StableText k="trade.switch" align="center" />
+            </button>
+          ) : null}
+          {showClaimShortcut && onOpenSettle ? (
+            <button
+              type="button"
+              onClick={onOpenSettle}
+              className="text-xs font-semibold text-[var(--yes)] underline underline-offset-2"
+            >
+              <StableText k="settle.collect" />
+            </button>
+          ) : null}
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -467,6 +497,9 @@ function MobilePositionTab({
   connected,
   spot,
   now,
+  canTradeLive,
+  onOpenSell,
+  onOpenSwap,
 }: {
   market: MarketView;
   position: UserPosition;
@@ -477,6 +510,9 @@ function MobilePositionTab({
   connected: boolean;
   spot: Spot;
   now: number;
+  canTradeLive?: boolean;
+  onOpenSell?: (side: Side) => void;
+  onOpenSwap?: (targetSide: Side) => void;
 }) {
   const empty =
     !hasBet(position) &&
@@ -638,6 +674,30 @@ function MobilePositionTab({
               v={formatFixed(position.pendingNo, market.decimals, 4)}
             />
           ) : null}
+          {canTradeLive && hasBet(position) && (onOpenSell || onOpenSwap) ? (
+            <div className="grid grid-cols-2 gap-2 border-t border-[var(--hair)] pt-2.5">
+              {onOpenSell ? (
+                <Button
+                  type="button"
+                  tone="secondary"
+                  className="h-9 w-full text-xs"
+                  onClick={() => onOpenSell(position.yes > 0n ? "yes" : "no")}
+                >
+                  <StableText k="trade.sell" align="center" />
+                </Button>
+              ) : null}
+              {onOpenSwap ? (
+                <Button
+                  type="button"
+                  tone="secondary"
+                  className="h-9 w-full text-xs"
+                  onClick={() => onOpenSwap(position.yes > 0n ? "no" : "yes")}
+                >
+                  <StableText k="trade.switch" align="center" />
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
         </>
       )}
     </Card>
@@ -773,10 +833,23 @@ export function MobileMarketDetailPage() {
     const isLiveNow = marketKind(market, now) === "live";
     const isLegacy = !(market.startTs != null && market.startTs > 0);
     if (typeof window === "undefined") return;
-    const sideParam = new URLSearchParams(window.location.search).get("side");
+    const search = new URLSearchParams(window.location.search);
+    const sideParam = search.get("side");
+    const tabParam = search.get("tab");
+    const initialTab: TradeDeskTab =
+      tabParam === "sell" || tabParam === "swap" ? tabParam : "bet";
     const hash = window.location.hash;
-    if (isLiveNow && !isLegacy && (sideParam === "yes" || sideParam === "no")) {
-      setSheet({ kind: "trade", desk: "trade", side: sideParam });
+    if (
+      isLiveNow &&
+      !isLegacy &&
+      (sideParam === "yes" || sideParam === "no" || tabParam === "sell" || tabParam === "swap")
+    ) {
+      setSheet({
+        kind: "trade",
+        desk: "trade",
+        tab: initialTab,
+        side: sideParam === "no" ? "no" : "yes",
+      });
     } else if (hash === "#settle-claim") {
       setSheet({ kind: "settle" });
     } else if (hash === "#lp-withdraw") {
@@ -939,6 +1012,11 @@ export function MobileMarketDetailPage() {
           market={market}
           position={position}
           now={now}
+          canTradeLive={live && !isLegacyV1}
+          onOpenSell={(side) => setSheet({ kind: "trade", desk: "trade", tab: "sell", side })}
+          onOpenSwap={(targetSide) =>
+            setSheet({ kind: "trade", desk: "trade", tab: "swap", side: targetSide })
+          }
           showClaimShortcut={claimableAtoms > 0n || canMergeLive}
           onOpenSettle={() => setSheet({ kind: "settle" })}
         />
@@ -1000,6 +1078,11 @@ export function MobileMarketDetailPage() {
             connected={!!effectivePublicKey}
             spot={spot}
             now={now}
+            canTradeLive={live && !isLegacyV1}
+            onOpenSell={(side) => setSheet({ kind: "trade", desk: "trade", tab: "sell", side })}
+            onOpenSwap={(targetSide) =>
+              setSheet({ kind: "trade", desk: "trade", tab: "swap", side: targetSide })
+            }
           />
         ) : (
           <MobileChainTab market={market} />
@@ -1016,7 +1099,7 @@ export function MobileMarketDetailPage() {
             <button
               type="button"
               data-testid="mobile-buy-yes-cta"
-              onClick={() => setSheet({ kind: "trade", desk: "trade", side: "yes" })}
+              onClick={() => setSheet({ kind: "trade", desk: "trade", tab: "bet", side: "yes" })}
               className="flex h-11 items-center justify-between border border-[var(--yes-line)] bg-[var(--yes-soft)] px-3 text-sm font-semibold text-[var(--yes)] active:scale-[0.98]"
             >
               <span>{t("mobile.buyYesShort")}</span>
@@ -1025,7 +1108,7 @@ export function MobileMarketDetailPage() {
             <button
               type="button"
               data-testid="mobile-buy-no-cta"
-              onClick={() => setSheet({ kind: "trade", desk: "trade", side: "no" })}
+              onClick={() => setSheet({ kind: "trade", desk: "trade", tab: "bet", side: "no" })}
               className="flex h-11 items-center justify-between border border-[var(--no-line)] bg-[var(--no-soft)] px-3 text-sm font-semibold text-[var(--no)] active:scale-[0.98]"
             >
               <span>{t("mobile.buyNoShort")}</span>
@@ -1034,7 +1117,7 @@ export function MobileMarketDetailPage() {
             <button
               type="button"
               data-testid="mobile-lp-cta"
-              onClick={() => setSheet({ kind: "trade", desk: "lp", side: "yes" })}
+              onClick={() => setSheet({ kind: "trade", desk: "lp", tab: "bet", side: "yes" })}
               className="inline-flex h-11 items-center justify-center gap-1.5 border border-[var(--line)] bg-[var(--seg-bg)] px-3 text-xs font-medium text-[var(--ink-strong)] active:scale-[0.98]"
             >
               <Layers className="h-3.5 w-3.5" aria-hidden />
@@ -1106,44 +1189,84 @@ export function MobileMarketDetailPage() {
         open={sheet?.kind === "trade"}
         onClose={() => setSheet(null)}
         testId="mobile-trade-sheet"
-        title={<StableText k="mobile.tradeSheetTitle" />}
+        title={
+          <StableText
+            k={sheet?.kind === "trade" && sheet.desk === "lp" ? "desk.liquidity" : "desk.trade"}
+          />
+        }
+        headerRight={
+          sheet?.kind === "trade" ? (
+            <div
+              role="group"
+              aria-label={t("mobile.tradeSheetTitle")}
+              className="inline-grid h-8 grid-cols-2 items-stretch border border-[var(--hair)] bg-[var(--seg-bg)]"
+            >
+              <button
+                type="button"
+                data-testid="mobile-sheet-desk-trade"
+                onClick={() =>
+                  setSheet((prev) =>
+                    prev && prev.kind === "trade" ? { ...prev, desk: "trade" } : prev
+                  )
+                }
+                className={cx(
+                  "px-2.5 text-xs font-medium transition-colors",
+                  sheet.desk === "trade"
+                    ? "bg-[var(--seg-thumb)] text-[var(--ink-strong)]"
+                    : "text-[var(--ink-3)]"
+                )}
+              >
+                <StableText k="desk.trade" align="center" />
+              </button>
+              <button
+                type="button"
+                data-testid="mobile-sheet-desk-lp"
+                onClick={() =>
+                  setSheet((prev) =>
+                    prev && prev.kind === "trade" ? { ...prev, desk: "lp" } : prev
+                  )
+                }
+                className={cx(
+                  "px-2.5 text-xs font-medium transition-colors",
+                  sheet.desk === "lp"
+                    ? "bg-[var(--seg-thumb)] text-[var(--ink-strong)]"
+                    : "text-[var(--ink-3)]"
+                )}
+              >
+                <StableText k="desk.liquidity" align="center" />
+              </button>
+            </div>
+          ) : undefined
+        }
       >
         {sheet?.kind === "trade" ? (
-          <div className="stack-3.5">
-            <SegTabs
-              value={sheet.desk}
-              onChange={(nextDesk) =>
+          sheet.desk === "trade" ? (
+            <TradeDesk
+              market={market}
+              position={position}
+              positionLoading={positionLoading}
+              positionError={positionError}
+              positionStale={positionStale}
+              onRetryPosition={() => void reloadPosition?.()}
+              initialTab={sheet.tab}
+              onTabChange={(nextTab) =>
                 setSheet((prev) =>
-                  prev && prev.kind === "trade" ? { ...prev, desk: nextDesk } : prev
+                  prev && prev.kind === "trade" ? { ...prev, tab: nextTab } : prev
                 )
               }
-              options={[
-                { value: "trade", label: <StableText k="desk.trade" align="center" /> },
-                { value: "lp", label: <StableText k="desk.liquidity" align="center" /> },
-              ]}
+              initialSide={sheet.side}
+              frameless
             />
-            {sheet.desk === "trade" ? (
-              <TradeDesk
-                market={market}
-                position={position}
-                positionLoading={positionLoading}
-                positionError={positionError}
-                positionStale={positionStale}
-                onRetryPosition={() => void reloadPosition?.()}
-                initialSide={sheet.side}
-                frameless
-              />
-            ) : (
-              <LpDesk
-                market={market}
-                position={position}
-                positionLoading={positionLoading}
-                positionError={positionError}
-                onRetryPosition={() => void reloadPosition?.()}
-                frameless
-              />
-            )}
-          </div>
+          ) : (
+            <LpDesk
+              market={market}
+              position={position}
+              positionLoading={positionLoading}
+              positionError={positionError}
+              onRetryPosition={() => void reloadPosition?.()}
+              frameless
+            />
+          )
         ) : null}
       </MobileSheet>
 

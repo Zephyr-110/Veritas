@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { ReactNode } from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PublicKey } from "@solana/web3.js";
@@ -12,6 +12,8 @@ import { AppShell } from "@/components/app-shell";
 import { openFaucetMenu, openWalletModal } from "@/components/ui";
 import { FEEDS } from "@/lib/feeds";
 import { emptyQuotes } from "@/lib/chainlink";
+import { formatFixed } from "@/lib/format";
+import { currentMarketFeeBps, quoteExitToCollateral, quoteSwapDetail } from "@/lib/quote";
 import type { MarketView, UserPosition } from "@/lib/markets";
 import type { ToastItem } from "@/lib/types";
 import { MobileHomePage } from "@/components/mobile/mobile-home";
@@ -97,8 +99,8 @@ const mocks = vi.hoisted(() => ({
     mode: "none" as "none" | "sandbox" | "real",
     isReal: false,
     isSandbox: false,
-    effectivePublicKey: null,
-    sandboxPublicKey: null,
+    effectivePublicKey: null as PublicKey | null,
+    sandboxPublicKey: null as PublicKey | null,
     balance: null,
     balanceStale: false,
     balanceUpdatedAt: null,
@@ -116,6 +118,7 @@ const mocks = vi.hoisted(() => ({
     exitSandbox: vi.fn(),
   },
   sandboxTx: { busy: false, runSandbox: vi.fn() },
+  program: null as unknown,
   walletBal: {
     data: null,
     loading: false,
@@ -148,7 +151,7 @@ vi.mock("@/components/guest-session", () => ({
 }));
 
 vi.mock("@/hooks/use-program", () => ({
-  useProgram: () => null,
+  useProgram: () => mocks.program,
 }));
 
 vi.mock("@/hooks/use-wallet-balance", () => ({
@@ -301,6 +304,12 @@ describe("Independent mobile layout & shell", () => {
     mocks.wallet.connect.mockReset().mockResolvedValue(undefined);
     mocks.toastsCtx.toasts = [];
     mocks.guestCtx.mode = "none";
+    mocks.guestCtx.isReal = false;
+    mocks.guestCtx.isSandbox = false;
+    mocks.guestCtx.effectivePublicKey = null;
+    mocks.guestCtx.sandboxPublicKey = null;
+    mocks.sandboxTx.runSandbox.mockReset();
+    mocks.program = null;
     delete document.documentElement.dataset.viewport;
     delete document.documentElement.dataset.mobileSheetOpen;
     document.documentElement.style.removeProperty("--m-sheet-h");
@@ -691,5 +700,134 @@ describe("Independent mobile layout & shell", () => {
     expect(walletSheet.className).not.toContain("z-[70]");
 
     await user.keyboard("{Escape}");
+  });
+
+  it("shows Connect wallet first in unconnected mobile Trade/LP drawers, then returns to real submit once connected", async () => {
+    const user = userEvent.setup();
+    const userPk = new PublicKey(Buffer.alloc(32, 9));
+    marketState.market = makeLiveMarket();
+    marketState.position = { ...emptyPosition, collateral: 25_000_000n };
+    mocks.program = {};
+    mockMatchMedia(true);
+
+    const { rerender } = render(
+      <LocaleProvider>
+        <ViewportProvider initialIsMobile={true}>
+          <AppShell>
+            <MobileMarketDetailPage />
+          </AppShell>
+        </ViewportProvider>
+      </LocaleProvider>
+    );
+
+    // 1. Unconnected Trade drawer -> primary button is "Connect wallet" and opens MobileWalletSheet on top
+    await user.click(screen.getByTestId("mobile-buy-yes-cta"));
+    const tradeSubmit = screen.getByTestId("mobile-trade-submit");
+    expect(tradeSubmit).toBeEnabled();
+    expect(tradeSubmit).toHaveTextContent("Connect wallet");
+
+    await user.click(tradeSubmit);
+    expect(screen.getByTestId("mobile-wallet-sheet")).toBeInTheDocument();
+    expect(screen.getByTestId("mobile-trade-sheet")).toBeInTheDocument();
+
+    // Close wallet sheet only -> trade sheet stays open
+    await user.click(screen.getByTestId("mobile-wallet-sheet"));
+    expect(screen.queryByTestId("mobile-wallet-sheet")).toBeNull();
+    expect(screen.getByTestId("mobile-trade-sheet")).toBeInTheDocument();
+
+    // 2. Unconnected LP drawer -> primary button is also "Connect wallet"
+    await user.click(screen.getByTestId("mobile-sheet-desk-lp"));
+    const lpSubmit = screen.getByTestId("mobile-lp-submit");
+    expect(lpSubmit).toBeEnabled();
+    expect(lpSubmit).toHaveTextContent("Connect wallet");
+
+    // 3. Simulate wallet connection completing -> returns cleanly to real submit action inside open drawer
+    mocks.wallet.publicKey = userPk;
+    mocks.wallet.connected = true;
+    mocks.guestCtx.mode = "real";
+    mocks.guestCtx.isReal = true;
+    mocks.guestCtx.effectivePublicKey = userPk;
+
+    rerender(
+      <LocaleProvider>
+        <ViewportProvider initialIsMobile={true}>
+          <AppShell>
+            <MobileMarketDetailPage />
+          </AppShell>
+        </ViewportProvider>
+      </LocaleProvider>
+    );
+
+    expect(screen.getByTestId("mobile-trade-sheet")).toBeInTheDocument();
+    expect(screen.getByTestId("mobile-lp-submit")).toHaveTextContent("Add liquidity");
+
+    await user.click(screen.getByTestId("mobile-sheet-desk-trade"));
+    expect(screen.getByTestId("mobile-trade-submit")).toHaveTextContent("Buy YES");
+  });
+
+  it("wires mobile Sell and Swap tabs from position banner with desktop-identical quotes and sandbox rules", async () => {
+    const user = userEvent.setup();
+    const userPk = new PublicKey(Buffer.alloc(32, 11));
+    const liveMarket = makeLiveMarket();
+    marketState.market = liveMarket;
+    marketState.position = { ...emptyPosition, collateral: 20_000_000n, yes: 6_000_000n, no: 3_000_000n };
+    mocks.program = {};
+    mocks.guestCtx.mode = "sandbox";
+    mocks.guestCtx.isSandbox = true;
+    mocks.guestCtx.effectivePublicKey = userPk;
+    mocks.guestCtx.sandboxPublicKey = userPk;
+    mockMatchMedia(true);
+
+    render(
+      <LocaleProvider>
+        <ViewportProvider initialIsMobile={true}>
+          <AppShell>
+            <MobileMarketDetailPage />
+          </AppShell>
+        </ViewportProvider>
+      </LocaleProvider>
+    );
+
+    // 1. Position banner exposes direct Sell & Swap shortcuts for held shares
+    expect(screen.getByTestId("mobile-position-sell-cta")).toBeInTheDocument();
+    expect(screen.getByTestId("mobile-position-swap-cta")).toBeInTheDocument();
+
+    // 2. Tap Sell -> opens mobile trade sheet directly on Sell YES with exact quoteExitToCollateral output
+    await user.click(screen.getByTestId("mobile-position-sell-cta"));
+    const sheet = screen.getByTestId("mobile-trade-sheet");
+    const liveFeeBps = currentMarketFeeBps(liveMarket, NOW);
+    const expectedSell = quoteExitToCollateral(
+      liveMarket.reserveYes,
+      liveMarket.reserveNo,
+      2_000_000n,
+      "yes",
+      undefined,
+      liveFeeBps
+    );
+    expect(sheet.textContent).toContain(formatFixed(expectedSell.collateralOut, liveMarket.decimals, 2));
+    // Sandbox allows Sell (exit_to_collateral)
+    expect(screen.getByTestId("mobile-trade-submit")).toBeEnabled();
+    expect(screen.getByTestId("mobile-trade-submit")).toHaveTextContent("Sell YES");
+
+    // 3. Switch to Swap inside drawer -> Sandbox disables Swap (sandboxSwapBlocked) and guides to real wallet
+    await user.click(within(sheet).getByRole("button", { name: /^Swap$/i }));
+    const expectedSwap = quoteSwapDetail(
+      liveMarket.reserveYes,
+      liveMarket.reserveNo,
+      2_000_000n,
+      undefined,
+      liveFeeBps
+    );
+    expect(sheet.textContent).toContain(formatFixed(expectedSwap.amountOut, liveMarket.decimals, 2));
+    expect(within(sheet).getByRole("button", { name: "Swap to YES" })).toBeInTheDocument();
+    expect(within(sheet).getByRole("button", { name: "Swap to NO" })).toBeInTheDocument();
+    expect(screen.getByTestId("mobile-trade-submit")).toHaveTextContent("Connect real wallet to swap");
+
+    // Close sheet and verify Position Banner Swap shortcut opens Swap targeting opposite side (Swap to NO for YES holder)
+    await user.click(sheet);
+    expect(screen.queryByTestId("mobile-trade-sheet")).toBeNull();
+    await user.click(screen.getByTestId("mobile-position-swap-cta"));
+    expect(screen.getByTestId("mobile-trade-sheet")).toBeInTheDocument();
+    expect(screen.getByTestId("mobile-trade-submit")).toHaveTextContent("Connect real wallet to swap");
   });
 });

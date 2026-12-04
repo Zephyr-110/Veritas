@@ -736,4 +736,72 @@ describe("TradeDesk 手续费估算与余额口径", () => {
     expect(submitBtn()).toBeDisabled();
     expect(submitBtn()).toHaveTextContent("Insufficient NO");
   });
+
+  it("移动端抽屉（frameless）：Sell/Swap 报价、手续费与桌面端完全一致，未连接先显示连接钱包", async () => {
+    const market = makeMarket({
+      reserveYes: 25_000_000n,
+      reserveNo: 25_000_000n,
+      feeBps: 50,
+    });
+    const position = makePosition({ collateral: 15_000_000n, yes: 10_000_000n, no: 8_000_000n });
+
+    // 1. Unconnected frameless shows "Connect wallet" and opens wallet modal without calling run
+    wallet.publicKey = null;
+    const { rerender } = render(
+      <LocaleProvider>
+        <TradeDesk market={market} position={position} frameless initialTab="sell" initialSide="yes" />
+      </LocaleProvider>
+    );
+    const mobileBtn = screen.getByTestId("mobile-trade-submit");
+    expect(mobileBtn).toBeEnabled();
+    expect(mobileBtn).toHaveTextContent("Connect wallet");
+    await userEvent.click(mobileBtn);
+    expect(openWalletModal).toHaveBeenCalledTimes(1);
+    expect(run).not.toHaveBeenCalled();
+
+    // 2. Once connected, same Sell tab submits ixExitToCollateral with identical quote to desktop
+    wallet.publicKey = new PublicKey(Buffer.alloc(32, 7));
+    rerender(
+      <LocaleProvider>
+        <TradeDesk market={market} position={position} frameless initialTab="sell" initialSide="yes" />
+      </LocaleProvider>
+    );
+    const expectedSell = quoteExitToCollateral(
+      market.reserveYes,
+      market.reserveNo,
+      2_000_000n,
+      "yes",
+      undefined,
+      market.feeBps
+    );
+    expect(screen.getByTestId("mobile-trade-submit")).toHaveTextContent("Sell YES");
+    await userEvent.click(screen.getByTestId("mobile-trade-submit"));
+    await waitFor(() => expect(ixExit).toHaveBeenCalledTimes(1));
+    expect(ixExit).toHaveBeenCalledWith({}, market, wallet.publicKey, {
+      amountIn: 2_000_000n,
+      swapAmount: expectedSell.swapAmount,
+      tokenType: "no",
+      minOut: applySlippage(expectedSell.collateralOut, DEFAULT_SLIPPAGE_BPS),
+    });
+
+    // 3. Switch to Swap in frameless mode -> shows Swap to YES / Swap to NO and calls ixSwap identically
+    await userEvent.click(screen.getByRole("button", { name: "Swap" }));
+    expect(screen.getByRole("button", { name: "Swap to YES" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Swap to NO" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Swap to NO" }));
+    const expectedSwap = quoteSwapDetail(
+      market.reserveNo,
+      market.reserveYes,
+      2_000_000n,
+      undefined,
+      market.feeBps
+    );
+    await userEvent.click(screen.getByTestId("mobile-trade-submit"));
+    await waitFor(() => expect(ixSwap).toHaveBeenCalledTimes(1));
+    expect(ixSwap).toHaveBeenCalledWith({}, market, wallet.publicKey, {
+      amountIn: 2_000_000n,
+      tokenType: "no",
+      minOut: applySlippage(expectedSwap.amountOut, DEFAULT_SLIPPAGE_BPS),
+    });
+  });
 });

@@ -460,4 +460,30 @@ describe("LpDesk 报价展示与指令提交", () => {
     );
     expect(screen.getByRole("button", { name: "Withdraw liquidity" })).toBeEnabled();
   });
+
+  it("移动端抽屉（frameless）未连接时主按钮先显示 Connect wallet，连接后回到 Add liquidity", async () => {
+    wallet.publicKey = null;
+    const market = makeMarket();
+    const pos = makePosition({ collateral: 10_000_000n });
+    const { rerender } = render(
+      <LocaleProvider>
+        <LpDesk market={market} position={pos} frameless />
+      </LocaleProvider>
+    );
+
+    const btn = screen.getByTestId("mobile-lp-submit");
+    expect(btn).toBeEnabled();
+    expect(btn).toHaveTextContent("Connect wallet");
+    await userEvent.click(btn);
+    expect(openWalletModal).toHaveBeenCalledTimes(1);
+    expect(run).not.toHaveBeenCalled();
+
+    wallet.publicKey = new PublicKey(Buffer.alloc(32, 7));
+    rerender(
+      <LocaleProvider>
+        <LpDesk market={market} position={pos} frameless />
+      </LocaleProvider>
+    );
+    expect(screen.getByTestId("mobile-lp-submit")).toHaveTextContent("Add liquidity");
+  });
 });

@@ -134,37 +134,43 @@ export function LpDesk({
     position.lpShares
   );
 
+  const mobileSimConnectFirst = frameless && sim;
+
   const disabledReasonKey: { key: string; vars?: Record<string, string | number> } | null = isSandbox
     ? activeTab === "add" && !live
       ? { key: "lpDisable.notLive" }
       : null
     : onlyWithdraw && !publicKey
       ? { key: "lpDisable.connect" }
-      : parsed.invalid
-        ? { key: "lpDisable.invalid" }
-        : parsed.value <= 0n
-          ? { key: "lpDisable.enter" }
-          : activeTab === "add" && !live
-            ? { key: "lpDisable.notLive" }
-            : sim
-              ? null
-              : !publicKey
-                ? { key: "lpDisable.connect" }
-                : activeTab === "add" && collateralLoading
-                  ? { key: "lpDisable.balanceLoading" }
-                  : activeTab === "add" && collateralError
-                    ? { key: "lpDisable.balanceError" }
-                    : activeTab === "add" && parsed.value > effectiveCollateral
-                      ? { key: "lpDisable.noCollateral", vars: { symbol: COLLATERAL_SYMBOL } }
-                      : activeTab === "withdraw" && withdrawLoading
-                        ? { key: "lpDisable.balanceLoading" }
-                        : activeTab === "withdraw" && withdrawError
-                          ? { key: "lpDisable.balanceError" }
-                          : activeTab === "withdraw" && parsed.value > position.lpShares
-                            ? { key: "lpDisable.noShares" }
-                            : !program
-                              ? { key: "errors.badAddress" }
-                              : null;
+      : mobileSimConnectFirst
+        ? activeTab === "add" && !live
+          ? { key: "lpDisable.notLive" }
+          : null
+        : parsed.invalid
+          ? { key: "lpDisable.invalid" }
+          : parsed.value <= 0n
+            ? { key: "lpDisable.enter" }
+            : activeTab === "add" && !live
+              ? { key: "lpDisable.notLive" }
+              : sim
+                ? null
+                : !publicKey
+                  ? { key: "lpDisable.connect" }
+                  : activeTab === "add" && collateralLoading
+                    ? { key: "lpDisable.balanceLoading" }
+                    : activeTab === "add" && collateralError
+                      ? { key: "lpDisable.balanceError" }
+                      : activeTab === "add" && parsed.value > effectiveCollateral
+                        ? { key: "lpDisable.noCollateral", vars: { symbol: COLLATERAL_SYMBOL } }
+                        : activeTab === "withdraw" && withdrawLoading
+                          ? { key: "lpDisable.balanceLoading" }
+                          : activeTab === "withdraw" && withdrawError
+                            ? { key: "lpDisable.balanceError" }
+                            : activeTab === "withdraw" && parsed.value > position.lpShares
+                              ? { key: "lpDisable.noShares" }
+                              : !program
+                                ? { key: "errors.badAddress" }
+                                : null;
 
   const submit = async () => {
     if (sim || isSandbox) {
@@ -316,6 +322,8 @@ export function LpDesk({
         )}
         <Button
           type="button"
+          data-testid={frameless ? "mobile-lp-submit" : undefined}
+          className={frameless ? "h-11 w-full" : undefined}
           busy={busy}
           disabled={
             busy ||
@@ -331,6 +339,8 @@ export function LpDesk({
             <StableText k={disabledReasonKey.key} vars={disabledReasonKey.vars} align="center" />
           ) : isSandbox ? (
             <StableText k={activeTab === "add" ? "lp.sandboxAddSubmit" : "lp.sandboxWithdrawSubmit"} align="center" />
+          ) : mobileSimConnectFirst ? (
+            <StableText k="wallet.connect" align="center" />
           ) : sim ? (
             <StableText k="lp.simSubmit" align="center" />
           ) : (

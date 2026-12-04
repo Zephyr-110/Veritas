@@ -42,6 +42,8 @@ function formatFeeAmount(atoms: bigint, decimals: number): string {
   return sig.toFixed(Math.max(decimals, 6)).replace(/\.?0+$/, "");
 }
 
+export type TradeDeskTab = "bet" | "sell" | "swap";
+
 export function TradeDesk({
   market,
   position,
@@ -49,6 +51,8 @@ export function TradeDesk({
   positionError = false,
   positionStale = false,
   onRetryPosition,
+  initialTab,
+  onTabChange,
   initialSide,
   frameless = false,
 }: {
@@ -58,6 +62,8 @@ export function TradeDesk({
   positionError?: boolean;
   positionStale?: boolean;
   onRetryPosition?: () => void;
+  initialTab?: TradeDeskTab;
+  onTabChange?: (tab: TradeDeskTab) => void;
   initialSide?: Side;
   frameless?: boolean;
 }) {
@@ -92,10 +98,21 @@ export function TradeDesk({
     ? walletBalance.data!.usdtDecimals
     : market.decimals;
 
-  const [tab, setTab] = useState<"bet" | "sell" | "swap">("bet");
+  const [tab, setTabState] = useState<TradeDeskTab>(initialTab ?? "bet");
   const [side, setSide] = useState<Side>(initialSide ?? "yes");
   const [amount, setAmount] = useState("2");
   const [slippage, setSlippage] = useState(DEFAULT_SLIPPAGE_BPS);
+
+  const setTab = (next: TradeDeskTab) => {
+    setTabState(next);
+    onTabChange?.(next);
+  };
+
+  useEffect(() => {
+    if (initialTab) {
+      setTabState(initialTab);
+    }
+  }, [initialTab]);
 
   useEffect(() => {
     if (!isMwaWallet || !realPublicKey || !phase.live) return;
@@ -236,35 +253,39 @@ export function TradeDesk({
   const tokenBalanceLoading = !sim && !sandboxSwapBlocked && positionLoading;
   const tokenBalanceError = !sim && !sandboxSwapBlocked && !positionLoading && positionError;
 
+  const mobileSimConnectFirst = frameless && sim;
+
   const disabledReasonKey: { key: string; vars?: Record<string, string | number> } | null = !phase.live
     ? { key: "tradeDisable.ended" }
-    : sandboxSwapBlocked
+    : mobileSimConnectFirst
       ? null
-      : parsed.invalid
-        ? { key: "tradeDisable.invalid" }
-        : parsed.value <= 0n
-          ? { key: "tradeDisable.enter" }
-          : activeQuoteError
-            ? { key: activeQuoteError }
-            : tab === "sell" && (sellQuote.swapAmount <= 0n || sellQuote.collateralOut <= 0n)
-              ? { key: "tradeDisable.invalid" }
-              : sim
-                ? null
-                : tab === "bet" && collateralLoading
-                  ? { key: "tradeDisable.balanceLoading" }
-                  : tab === "bet" && collateralError
-                    ? { key: "tradeDisable.balanceError" }
-                    : tab === "bet" && parsed.value > effectiveCollateral
-                      ? { key: "tradeDisable.noCollateral", vars: { symbol: COLLATERAL_SYMBOL } }
-                      : tab !== "bet" && tokenBalanceLoading
-                        ? { key: "tradeDisable.balanceLoading" }
-                        : tab !== "bet" && tokenBalanceError
-                          ? { key: "tradeDisable.balanceError" }
-                          : tab !== "bet" && parsed.value > sellBalance
-                            ? { key: "tradeDisable.noShares", vars: { side: sellBalanceLabel } }
-                            : !program
-                              ? { key: "errors.badAddress" }
-                              : null;
+      : sandboxSwapBlocked
+        ? null
+        : parsed.invalid
+          ? { key: "tradeDisable.invalid" }
+          : parsed.value <= 0n
+            ? { key: "tradeDisable.enter" }
+            : activeQuoteError
+              ? { key: activeQuoteError }
+              : tab === "sell" && (sellQuote.swapAmount <= 0n || sellQuote.collateralOut <= 0n)
+                ? { key: "tradeDisable.invalid" }
+                : sim
+                  ? null
+                  : tab === "bet" && collateralLoading
+                    ? { key: "tradeDisable.balanceLoading" }
+                    : tab === "bet" && collateralError
+                      ? { key: "tradeDisable.balanceError" }
+                      : tab === "bet" && parsed.value > effectiveCollateral
+                        ? { key: "tradeDisable.noCollateral", vars: { symbol: COLLATERAL_SYMBOL } }
+                        : tab !== "bet" && tokenBalanceLoading
+                          ? { key: "tradeDisable.balanceLoading" }
+                          : tab !== "bet" && tokenBalanceError
+                            ? { key: "tradeDisable.balanceError" }
+                            : tab !== "bet" && parsed.value > sellBalance
+                              ? { key: "tradeDisable.noShares", vars: { side: sellBalanceLabel } }
+                              : !program
+                                ? { key: "errors.badAddress" }
+                                : null;
 
   const submit = async () => {
     if (sim || sandboxSwapBlocked) {
@@ -321,27 +342,29 @@ export function TradeDesk({
 
   const outShares = tab === "bet" ? betQuote.totalOut : tab === "sell" ? sellQuote.collateralOut : swapOut;
   const outSymbol = tab === "sell" ? COLLATERAL_SYMBOL : sideLabel;
-  const submitLabelKey = sim
-    ? tab === "bet"
-      ? side === "yes"
-        ? "trade.simSubmitBuyYes"
-        : "trade.simSubmitBuyNo"
-      : tab === "sell"
+  const submitLabelKey = mobileSimConnectFirst
+    ? "wallet.connect"
+    : sim
+      ? tab === "bet"
         ? side === "yes"
-          ? "trade.simSubmitSellYes"
-          : "trade.simSubmitSellNo"
-        : "trade.simSubmitSwap"
-    : sandboxSwapBlocked
-      ? "trade.sandboxSwapCta"
-      : tab === "bet"
-        ? side === "yes"
-          ? "trade.buyYes"
-          : "trade.buyNo"
+          ? "trade.simSubmitBuyYes"
+          : "trade.simSubmitBuyNo"
         : tab === "sell"
           ? side === "yes"
-            ? "trade.sellYes"
-            : "trade.sellNo"
-          : "trade.switch";
+            ? "trade.simSubmitSellYes"
+            : "trade.simSubmitSellNo"
+          : "trade.simSubmitSwap"
+      : sandboxSwapBlocked
+        ? "trade.sandboxSwapCta"
+        : tab === "bet"
+          ? side === "yes"
+            ? "trade.buyYes"
+            : "trade.buyNo"
+          : tab === "sell"
+            ? side === "yes"
+              ? "trade.sellYes"
+              : "trade.sellNo"
+            : "trade.switch";
 
   const content = (
     <>
@@ -386,13 +409,35 @@ export function TradeDesk({
         options={[
           {
             value: "yes",
-            label: <StableText k={tab === "sell" ? "trade.sellYes" : "trade.buyYes"} align="center" />,
+            label: (
+              <StableText
+                k={
+                  tab === "sell"
+                    ? "trade.sellYes"
+                    : frameless && tab === "swap"
+                      ? "trade.switchYes"
+                      : "trade.buyYes"
+                }
+                align="center"
+              />
+            ),
             color: "var(--yes-soft)",
             activeText: "text-[var(--yes)]",
           },
           {
             value: "no",
-            label: <StableText k={tab === "sell" ? "trade.sellNo" : "trade.buyNo"} align="center" />,
+            label: (
+              <StableText
+                k={
+                  tab === "sell"
+                    ? "trade.sellNo"
+                    : frameless && tab === "swap"
+                      ? "trade.switchNo"
+                      : "trade.buyNo"
+                }
+                align="center"
+              />
+            ),
             color: "var(--no-soft)",
             activeText: "text-[var(--no)]",
           },
@@ -574,7 +619,13 @@ export function TradeDesk({
           </button>
         )}
       </div>
-      <div className="stack-2 text-sm">
+      <div
+        className={
+          frameless
+            ? "stack-2 border border-[var(--hair)] bg-[var(--seg-bg)] p-3 text-sm"
+            : "stack-2 text-sm"
+        }
+      >
         <Kv
           k={<StableText k={sim ? "trade.simYouGet" : "trade.youGet"} />}
           v={<PopNum text={`${formatFixed(outShares, market.decimals, 2)} ${outSymbol}`} />}
@@ -682,6 +733,7 @@ export function TradeDesk({
       </div>
       <Button
         type="button"
+        data-testid={frameless ? "mobile-trade-submit" : undefined}
         className={frameless ? "h-11 w-full" : undefined}
         busy={anyBusy}
         disabled={anyBusy || (isSandbox && locked) || !!disabledReasonKey}
