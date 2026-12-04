@@ -4,6 +4,7 @@ import {
   feedByKey,
   feedByState,
   humanToThreshold,
+  formatThresholdInput,
   thresholdToHuman,
   formatFeedPrice,
   FEEDS,
@@ -51,6 +52,19 @@ describe("feeds", () => {
       expect(() => humanToThreshold("-1")).toThrow();
       expect(() => humanToThreshold("abc")).toThrow();
       expect(() => humanToThreshold("1.2.3")).toThrow();
+    });
+  });
+
+  describe("formatThresholdInput", () => {
+    it("preserves full decimal precision without rounding 4-decimal thresholds to 1", () => {
+      expect(formatThresholdInput("0.9995", 8)).toBe("0.9995");
+      expect(formatThresholdInput("0.9996", 8)).toBe("0.9996");
+      expect(formatThresholdInput("1.0004", 8)).toBe("1.0004");
+      expect(formatThresholdInput("0.12345678", 8)).toBe("0.12345678");
+      expect(formatThresholdInput("100.123456789", 8)).toBe("100.12345678");
+      expect(formatThresholdInput("60000", 8)).toBe("60,000");
+      expect(formatThresholdInput("1.00", 8)).toBe("1");
+      expect(formatThresholdInput("abc", 8)).toBe("abc");
     });
   });
 

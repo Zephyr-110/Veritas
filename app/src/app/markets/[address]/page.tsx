@@ -215,6 +215,7 @@ function DesktopMarketDetailPage() {
           durationSec={marketDurationSec(market)}
           thresholdValue={Number(market.threshold) * 10 ** -market.priceDecimals}
           thresholdLabel={humanThreshold}
+          settleAbove={market.settleAbove}
         />}
         <div className="order-last stack-4 stack-tight lg:col-start-1">
           {live && <LiquidityCard market={market} />}

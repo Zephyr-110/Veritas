@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { ReactNode } from "react";
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PublicKey } from "@solana/web3.js";
 import { FEEDS } from "@/lib/feeds";
@@ -534,5 +534,112 @@ describe("RulingEvidence component", () => {
     );
     expect(fetchRuling).toHaveBeenCalledTimes(1);
     expect(findPushSignatures).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-checks server /api/evidence first on Try again and recovers from cache without re-running client RPC", async () => {
+    const market = makeResolvedMarket();
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("502 Bad Gateway"))
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          found: true,
+          complete: true,
+          healed: false,
+          healError: false,
+          evidence: {
+            marketAddress: market.address.toBase58(),
+            programId: "CYVpaizqcMaoqPfBaMABPAH3xpPaC6iCuWiViXjeHuER",
+            feedAddress: FEEDS[0].feed,
+            snapshotAddress: market.pdas.snapshot.toBase58(),
+            resolveSignature: "db-recovered-sig",
+            resolveTxUrl: "https://explorer.solana.com/tx/db-recovered-sig?cluster=devnet",
+            settledPrice: "6340222800000",
+            priceDecimals: 8,
+            winner: "yes",
+            status: "resolved",
+            preEpoch: 7201555,
+            preRound: 2,
+            preCounter: 41922063,
+            prePrice: "6338055208989",
+            preTimestamp: 1795447821,
+            prePushSignature: "db-recovered-pre",
+            prePushTxUrl: "https://explorer.solana.com/tx/db-recovered-pre?cluster=devnet",
+            postEpoch: 7201555,
+            postRound: 3,
+            postCounter: 41922064,
+            postPrice: "6340222800000",
+            postTimestamp: 1795447824,
+            postPushSignature: "db-recovered-post",
+            postPushTxUrl: "https://explorer.solana.com/tx/db-recovered-post?cluster=devnet",
+            missingCount: 0,
+            createdAt: 1795447838,
+          },
+        }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+    fetchRuling.mockRejectedValue(new Error("429 Too Many Requests"));
+    fetchMarketSnapshot.mockRejectedValue(new Error("429 Too Many Requests"));
+
+    renderWithQuery(<RulingEvidence market={market} />);
+
+    const retryBtn = await screen.findByRole("button", { name: "Try again" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchRuling).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(retryBtn);
+
+    await waitFor(() => expect(screen.getByText("Missing reports: 0")).toBeInTheDocument());
+    expect(screen.getByRole("link", { name: "Resolve transaction" })).toHaveAttribute(
+      "href",
+      "https://explorer.solana.com/tx/db-recovered-sig?cluster=devnet"
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // Recovered directly from server cache — did NOT fire another failing client RPC call
+    expect(fetchRuling).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls through to client RPC retry on Try again when server /api/evidence still has no row", async () => {
+    const market = makeResolvedMarket();
+    const digest = Buffer.alloc(32, 1);
+    const makeReport = (epoch: number, round: number, ts: number, median: bigint) => ({
+      configDigest: digest,
+      epoch,
+      round,
+      observationsTimestamp: ts,
+      median,
+      raw: Buffer.alloc(288),
+    });
+    const pre = makeReport(7201555, 2, 1795447821, 6338055208989n);
+    const post = makeReport(7201555, 3, 1795447824, 6340222800000n);
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ found: false, evidence: null }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    fetchRuling
+      .mockRejectedValueOnce(new Error("429 Too Many Requests"))
+      .mockResolvedValueOnce({ pre, post, signature: "rpc-retry-sig" });
+    findPushSignatures.mockResolvedValue({ pre: "rpc-retry-pre", post: "rpc-retry-post" });
+    fetchMarketSnapshot.mockResolvedValue(null);
+
+    renderWithQuery(<RulingEvidence market={market} />);
+
+    const retryBtn = await screen.findByRole("button", { name: "Try again" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchRuling).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(retryBtn);
+
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Resolve transaction" })).toHaveAttribute(
+        "href",
+        "https://explorer.solana.com/tx/rpc-retry-sig?cluster=devnet"
+      )
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchRuling).toHaveBeenCalledTimes(2);
   });
 });

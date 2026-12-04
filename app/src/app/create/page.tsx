@@ -13,7 +13,7 @@ import {
 } from "@/lib/constants";
 import { countdown, encodePrediction, formatFixed, formatStamp, fromUi, randomMarketId, toUi, utf8Len } from "@/lib/format";
 import { isQuoteStale } from "@/lib/chainlink";
-import { FEEDS, feedByKey, formatFeedPrice, humanToThreshold } from "@/lib/feeds";
+import { FEEDS, feedByKey, formatFeedPrice, formatThresholdInput, humanToThreshold } from "@/lib/feeds";
 import { findMarketPdas } from "@/lib/pdas";
 import { ataOf, fetchMintMeta, unpackAmount } from "@/lib/tokens";
 import { ixCreateMarket } from "@/lib/instructions";
@@ -276,10 +276,10 @@ function DesktopCreatePage() {
     setHuman(spotInputValue(spot.price));
   };
 
-  const displayHuman = useMemo(() => {
-    const n = Number(human);
-    return human.trim() && Number.isFinite(n) ? n.toLocaleString("en-US") : human;
-  }, [human]);
+  const displayHuman = useMemo(
+    () => formatThresholdInput(human, feed.decimals),
+    [human, feed.decimals]
+  );
 
   const submit = async () => {
     if (isSandbox) {

@@ -16,7 +16,6 @@ import {
 import { usePathname } from "next/navigation";
 import { ConnectionProvider, WalletProvider } from "@solana/wallet-adapter-react";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
-import { WalletModalProvider } from "@solana/wallet-adapter-react-ui";
 import { Buffer } from "buffer";
 import {
   DEFAULT_CLUSTER,
@@ -38,13 +37,13 @@ import { markTxRefresh } from "@/hooks/use-markets";
 import { GuestSessionProvider } from "./guest-session";
 import { ViewportProvider, useIsMobile } from "./viewport";
 
-import "@solana/wallet-adapter-react-ui/styles.css";
-
 if (typeof window !== "undefined") {
   (window as Window & { Buffer: typeof Buffer }).Buffer = window.Buffer || Buffer;
 }
 
 export const LEGACY_DEFAULT_RPC = "https://api.devnet.solana.com";
+
+const CONNECTION_CONFIG = { commitment: "confirmed" as const };
 
 const fallbackSettings: AppSettings = {
   rpcUrl: DEFAULT_RPC,
@@ -144,6 +143,8 @@ type ToastCtx = {
   clearMarketErrors: (marketAddress: string, action?: string) => void;
 };
 
+type ToastActions = Omit<ToastCtx, "toasts">;
+
 type RefreshCtx = {
   nonce: number;
   bump: () => void;
@@ -151,6 +152,7 @@ type RefreshCtx = {
 
 const SettingsContext = createContext<SettingsCtx | null>(null);
 const ToastContext = createContext<ToastCtx | null>(null);
+const ToastActionsContext = createContext<ToastActions | null>(null);
 const RefreshContext = createContext<RefreshCtx | null>(null);
 
 export function useSettings(): SettingsCtx {
@@ -187,39 +189,18 @@ export function useRefresh(): RefreshCtx {
   return ctx;
 }
 
-function SettingsInner({ children }: { children: ReactNode }) {
-  const [settings, setSettingsState] = useState<AppSettings>(fallbackSettings);
+function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const [nonce, setNonce] = useState(0);
-  const queryClient = useQueryClient();
   const t = useT();
   const toastTimersRef = useRef<Map<number, number>>(new Map());
-  const refreshTimersRef = useRef<number[]>([]);
   const nextToastIdRef = useRef(1);
 
   useEffect(() => {
-    setSettingsState(loadSettings());
-  }, []);
-
-  useEffect(() => {
     const timers = toastTimersRef.current;
-    const refreshTimers = refreshTimersRef;
     return () => {
       timers.forEach((timerId) => window.clearTimeout(timerId));
       timers.clear();
-      refreshTimers.current.forEach((timerId) => window.clearTimeout(timerId));
-      refreshTimers.current = [];
     };
-  }, []);
-
-  const setSettings = useCallback((next: AppSettings) => {
-    const clean = sanitizeSettings(next);
-    setSettingsState(clean);
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
-    } catch {
-      /* storage unavailable */
-    }
   }, []);
 
   const clearToastTimer = useCallback((id: number) => {
@@ -376,6 +357,39 @@ function SettingsInner({ children }: { children: ReactNode }) {
     [clearToastTimer]
   );
 
+  const actionsValue = useMemo<ToastActions>(
+    () => ({ push, update, dismiss, clearMarketErrors }),
+    [push, update, dismiss, clearMarketErrors]
+  );
+
+  const toastValue = useMemo<ToastCtx>(
+    () => ({ toasts, push, update, dismiss, clearMarketErrors }),
+    [toasts, push, update, dismiss, clearMarketErrors]
+  );
+
+  return (
+    <ToastActionsContext.Provider value={actionsValue}>
+      <ToastContext.Provider value={toastValue}>
+        {children}
+        <ToastViewport toasts={toasts} dismiss={dismiss} />
+      </ToastContext.Provider>
+    </ToastActionsContext.Provider>
+  );
+}
+
+function RefreshProvider({ children }: { children: ReactNode }) {
+  const [nonce, setNonce] = useState(0);
+  const queryClient = useQueryClient();
+  const refreshTimersRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    const refreshTimers = refreshTimersRef;
+    return () => {
+      refreshTimers.current.forEach((timerId) => window.clearTimeout(timerId));
+      refreshTimers.current = [];
+    };
+  }, []);
+
   const bump = useCallback(() => {
     refreshTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
     refreshTimersRef.current = [];
@@ -404,11 +418,42 @@ function SettingsInner({ children }: { children: ReactNode }) {
       refreshTimersRef.current.push(id);
     }
   }, [queryClient]);
+
+  const refreshValue = useMemo<RefreshCtx>(() => ({ nonce, bump }), [nonce, bump]);
+
+  return <RefreshContext.Provider value={refreshValue}>{children}</RefreshContext.Provider>;
+}
+
+function SettingsInner({ children }: { children: ReactNode }) {
+  const [settings, setSettingsState] = useState<AppSettings>(fallbackSettings);
+  const toastActions = useContext(ToastActionsContext);
+  const t = useT();
+
+  useEffect(() => {
+    setSettingsState(loadSettings());
+  }, []);
+
+  const setSettings = useCallback((next: AppSettings) => {
+    const clean = sanitizeSettings(next);
+    setSettingsState(clean);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
+    } catch {
+      /* storage unavailable */
+    }
+  }, []);
+
+  const settingsValue = useMemo<SettingsCtx>(
+    () => ({ settings, setSettings }),
+    [settings, setSettings]
+  );
+
   const wallets = useMemo(
     () => createAndroidWallets(settings.cluster),
     [settings.cluster]
   );
 
+  const pushToast = toastActions?.push;
   const onWalletError = useCallback(
     (err: { name?: string; message?: string }) => {
       const tag = `${err.name ?? ""} ${err.message ?? ""}`;
@@ -418,28 +463,21 @@ function SettingsInner({ children }: { children: ReactNode }) {
       logTxErrorOnce("wallet.adapter", err);
       const key = parseTxError(err);
       const detail = key === "errors.txFailed" ? undefined : key;
-      push("err", t("errors.wallet"), detail);
+      pushToast?.("err", t("errors.wallet"), detail);
     },
-    [push, t]
+    [pushToast, t]
   );
 
   return (
-    <SettingsContext.Provider value={{ settings, setSettings }}>
-      <ToastContext.Provider value={{ toasts, push, update, dismiss, clearMarketErrors }}>
-        <RefreshContext.Provider value={{ nonce, bump }}>
-          <ConnectionProvider endpoint={settings.rpcUrl} config={{ commitment: "confirmed" }}>
-            <WalletProvider wallets={wallets} autoConnect onError={onWalletError}>
-              <WalletModalProvider>
-                <GuestSessionProvider>
-                  <NavHistoryTracker />
-                  {children}
-                  <ToastViewport toasts={toasts} dismiss={dismiss} />
-                </GuestSessionProvider>
-              </WalletModalProvider>
-            </WalletProvider>
-          </ConnectionProvider>
-        </RefreshContext.Provider>
-      </ToastContext.Provider>
+    <SettingsContext.Provider value={settingsValue}>
+      <ConnectionProvider endpoint={settings.rpcUrl} config={CONNECTION_CONFIG}>
+        <WalletProvider wallets={wallets} autoConnect onError={onWalletError}>
+          <GuestSessionProvider>
+            <NavHistoryTracker />
+            {children}
+          </GuestSessionProvider>
+        </WalletProvider>
+      </ConnectionProvider>
     </SettingsContext.Provider>
   );
 }
@@ -533,7 +571,11 @@ export function Providers({
     <QueryClientProvider client={queryClient}>
       <ViewportProvider initialIsMobile={initialIsMobile}>
         <LocaleProvider>
-          <SettingsInner>{children}</SettingsInner>
+          <ToastProvider>
+            <RefreshProvider>
+              <SettingsInner>{children}</SettingsInner>
+            </RefreshProvider>
+          </ToastProvider>
         </LocaleProvider>
       </ViewportProvider>
     </QueryClientProvider>

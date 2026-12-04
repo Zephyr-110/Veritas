@@ -99,6 +99,16 @@ export function humanToThreshold(human: string, decimals = 8): bigint {
   return BigInt(whole + fracPadded);
 }
 
+export function formatThresholdInput(human: string, decimals = 8): string {
+  const trimmed = human.trim();
+  if (!trimmed || !/^\d+(\.\d+)?$/.test(trimmed)) return human;
+  const scale = Math.max(0, decimals);
+  const [wholeRaw, fracRaw = ""] = trimmed.split(".");
+  const fracTrunc = fracRaw.slice(0, scale).replace(/0+$/, "");
+  const wholeFormatted = BigInt(wholeRaw).toLocaleString("en-US");
+  return fracTrunc ? `${wholeFormatted}.${fracTrunc}` : wholeFormatted;
+}
+
 export function thresholdToHuman(threshold: bigint, decimals = 8, digits?: number): string {
   const value = Number(threshold) / 10 ** decimals;
   if (!Number.isFinite(value)) return threshold.toString();

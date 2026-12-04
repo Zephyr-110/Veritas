@@ -45,6 +45,7 @@ export function PriceChartCard({
   durationSec,
   thresholdValue,
   thresholdLabel,
+  settleAbove = true,
 }: {
   pair: string;
   symbol: string;
@@ -52,6 +53,7 @@ export function PriceChartCard({
   durationSec?: number | null;
   thresholdValue: number;
   thresholdLabel: string;
+  settleAbove?: boolean;
 }) {
   const t = useT();
   const [candles, setCandles] = useState<Candle[] | null>(null);
@@ -110,15 +112,18 @@ export function PriceChartCard({
     const thrY = Math.max(padT, Math.min(padT + plotH, y(thresholdValue)));
 
     const expX = Math.max(padL + 20, Math.min(padL + plotW - 20, xTime(expiry)));
+    const isYesClose = (price: number) => (settleAbove ? price >= thresholdValue : price < thresholdValue);
+    const aboveFill = settleAbove ? "var(--yes)" : "var(--no)";
+    const belowFill = settleAbove ? "var(--no)" : "var(--yes)";
     const last = candles[candles.length - 1];
-    const lastColor = last.close >= thresholdValue ? "var(--yes)" : "var(--no)";
+    const lastColor = isYesClose(last.close) ? "var(--yes)" : "var(--no)";
     const ticks = [0, 1, 2, 3].map((i) => t0 + ((t1 - t0) * (i + 0.5)) / 4);
     const tagText = `${t("chart.thresholdTag")} ${thresholdLabel}`;
     const pillW = Math.ceil([...tagText].reduce((w, ch) => w + (ch.charCodeAt(0) > 255 ? 11 : 6.4), 14));
     return (
       <svg viewBox={`0 0 ${W} ${H}`} className="block h-auto w-full" role="img">
-        <rect x={padL} y={padT} width={plotW} height={Math.max(0, thrY - padT)} fill="var(--yes)" opacity={0.045} />
-        <rect x={padL} y={thrY} width={plotW} height={Math.max(0, padT + plotH - thrY)} fill="var(--no)" opacity={0.045} />
+        <rect data-zone="above" x={padL} y={padT} width={plotW} height={Math.max(0, thrY - padT)} fill={aboveFill} opacity={0.045} />
+        <rect data-zone="below" x={padL} y={thrY} width={plotW} height={Math.max(0, padT + plotH - thrY)} fill={belowFill} opacity={0.045} />
         {[0.25, 0.5, 0.75].map((f) => (
           <line
             key={f}
@@ -131,7 +136,7 @@ export function PriceChartCard({
           />
         ))}
         {candles.map((c, i) => {
-          const color = c.close >= thresholdValue ? "var(--yes)" : "var(--no)";
+          const color = isYesClose(c.close) ? "var(--yes)" : "var(--no)";
           const cx = padL + step * (i + 0.5);
           const yOpen = y(c.open);
           const yClose = y(c.close);
@@ -227,7 +232,7 @@ export function PriceChartCard({
         ))}
       </svg>
     );
-  }, [candles, expiry, thresholdValue, thresholdLabel, t]);
+  }, [candles, expiry, thresholdValue, thresholdLabel, settleAbove, t]);
 
   return (
     <Card className="stack-3 enter-up">

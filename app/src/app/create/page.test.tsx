@@ -71,6 +71,7 @@ vi.mock("@/components/ui", async (importOriginal) => {
 });
 
 const { default: CreatePage } = await import("@/app/create/page");
+const { MobileCreatePage } = await import("@/components/mobile/mobile-create");
 
 beforeEach(() => {
   guestState.isSandbox = true;
@@ -169,5 +170,35 @@ describe("CreatePage sandbox lock reason", () => {
         "创建市场另需约 0.014 SOL 的账户租金，锁定至市场完结 30 天后烧毁账户时回收。"
       )
     ).toBeInTheDocument();
+  });
+
+  it("桌面与移动端在规则预览中完整保留 4 位小数阈值（如 0.9995），不四舍五入为 1", async () => {
+    const desktop = render(
+      <LocaleProvider>
+        <CreatePage />
+      </LocaleProvider>
+    );
+
+    const thresholdInput = screen.getByDisplayValue("60000");
+    await userEvent.clear(thresholdInput);
+    await userEvent.type(thresholdInput, "0.9995");
+
+    expect(screen.getByText(/BTC\/USD ≥ 0\.9995/)).toBeInTheDocument();
+    expect(screen.getByText(/print ≥ 0\.9995/i)).toBeInTheDocument();
+    expect(screen.queryByText(/print ≥ 1\b/i)).toBeNull();
+    desktop.unmount();
+
+    render(
+      <LocaleProvider>
+        <MobileCreatePage />
+      </LocaleProvider>
+    );
+
+    const mobileThresholdInput = screen.getByDisplayValue("60000");
+    await userEvent.clear(mobileThresholdInput);
+    await userEvent.type(mobileThresholdInput, "0.9995");
+
+    expect(screen.getByText(/print ≥ 0\.9995/i)).toBeInTheDocument();
+    expect(screen.queryByText(/print ≥ 1\b/i)).toBeNull();
   });
 });

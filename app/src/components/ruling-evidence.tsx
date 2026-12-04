@@ -115,6 +115,16 @@ function CachedRulingEvidence({
   );
 }
 
+function isRenderableDbEvidence(resp?: EvidenceResponse | null): boolean {
+  const row = resp?.found ? resp.evidence : null;
+  if (!row || resp?.healError) return false;
+  return Boolean(
+    row.resolveSignature &&
+      (row.prePushSignature || row.prePushTxUrl) &&
+      (row.postPushSignature || row.postPushTxUrl)
+  );
+}
+
 export function RulingEvidence({ market }: { market: MarketView }) {
   const { connection } = useConnection();
   const { settings } = useSettings();
@@ -155,12 +165,7 @@ export function RulingEvidence({ market }: { market: MarketView }) {
   });
 
   const dbRow = dbEvidence.data?.found ? dbEvidence.data.evidence : null;
-  const dbRowHasPushes = Boolean(
-    dbRow?.resolveSignature &&
-      (dbRow.prePushSignature || dbRow.prePushTxUrl) &&
-      (dbRow.postPushSignature || dbRow.postPushTxUrl)
-  );
-  const canRenderDbRow = Boolean(dbRow && !dbEvidence.data?.healError && dbRowHasPushes);
+  const canRenderDbRow = isRenderableDbEvidence(dbEvidence.data);
   const needsFallback = dbEvidence.isFetched && !canRenderDbRow;
 
   const resolve = useQuery({
@@ -252,21 +257,35 @@ export function RulingEvidence({ market }: { market: MarketView }) {
         </>
       ) : (
         <p className="text-sm">
-          {t(dbEvidence.isPending || resolve.isFetching ? "evidence.loading" : "evidence.unavailable")}
+          {t(
+            dbEvidence.isPending || dbEvidence.isFetching || resolve.isFetching
+              ? "evidence.loading"
+              : "evidence.unavailable"
+          )}
         </p>
       )}
-      {incomplete && !resolve.isFetching && !pushes.isFetching && !snapshot.isFetching && (
-        <button
-          className="link-accent text-xs"
-          onClick={() => {
-            if (!ruling) void resolve.refetch();
-            if (ruling && feed) void pushes.refetch();
-            if (snapshot.isError) void snapshot.refetch();
-          }}
-        >
-          {t("common.tryAgain")}
-        </button>
-      )}
+      {incomplete &&
+        !dbEvidence.isFetching &&
+        !resolve.isFetching &&
+        !pushes.isFetching &&
+        !snapshot.isFetching && (
+          <button
+            className="link-accent text-xs"
+            onClick={() => {
+              void (async () => {
+                const dbRes = await dbEvidence.refetch();
+                if (isRenderableDbEvidence(dbRes.data)) return;
+                if (!ruling) void resolve.refetch();
+                if (ruling && feed && (!pushes.data?.pre || !pushes.data?.post)) {
+                  void pushes.refetch();
+                }
+                if (snapshot.isError) void snapshot.refetch();
+              })();
+            }}
+          >
+            {t("common.tryAgain")}
+          </button>
+        )}
     </Card>
   );
 }

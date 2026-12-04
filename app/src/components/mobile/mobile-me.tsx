@@ -583,7 +583,17 @@ export function MobileMePage() {
                       vars={{ amount: `~${rowEst.toFixed(2)} ${COLLATERAL_SYMBOL}` }}
                     />
                   ) : market.status === "resolved" ? (
-                    <StableText k="me.lostZero" />
+                    isLegacyV1 ? (
+                      (yesLost && position.no === 0n) || (noLost && position.yes === 0n) ? (
+                        <StableText k="me.lostZero" />
+                      ) : (
+                        "—"
+                      )
+                    ) : yesLost || noLost ? (
+                      <StableText k="me.lostZero" />
+                    ) : (
+                      "—"
+                    )
                   ) : (
                     "—"
                   )}

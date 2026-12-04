@@ -275,6 +275,7 @@ vi.mock("@/hooks/use-feeds", () => ({
 }));
 
 const { default: MePage } = await import("@/app/me/page");
+const { MobileMePage } = await import("@/components/mobile/mobile-me");
 
 function makeMarket(seed: number, overrides: Partial<MarketView> = {}): MarketView {
   const address = new PublicKey(Buffer.alloc(32, seed));
@@ -906,5 +907,60 @@ describe("MePage Claim 跳转分流", () => {
     expect(within(claimableGroup).getByText("Remaining Claimable Market")).toBeInTheDocument();
     expect(within(claimableGroup).queryByText("Already Claimed 99 Market")).toBeNull();
     expect(within(claimableGroup).getByText("1")).toBeInTheDocument();
+  });
+
+  it("移动端 /me 已结算页签不将已兑付赢家或旧版 v1 赢家误标为已输，仅真实败方显示 Lost · Value 0", async () => {
+    const redeemedWinner = makeMarket(93, {
+      title: "Redeemed Winner Market",
+      status: "resolved",
+      winner: "yes",
+      expiry: NOW - 600,
+      endTs: NOW - 600,
+      finishTs: NOW - 300,
+    });
+    const actualLoser = makeMarket(94, {
+      title: "Actual Loser Market",
+      status: "resolved",
+      winner: "yes",
+      expiry: NOW - 600,
+      endTs: NOW - 600,
+      finishTs: NOW - 300,
+    });
+    const v1Winner = makeMarket(95, {
+      title: "Legacy V1 Winner Market",
+      status: "resolved",
+      winner: "yes",
+      startTs: undefined,
+      expiry: NOW - 600,
+      endTs: NOW - 600,
+      finishTs: NOW - 300,
+    });
+    positionState.rows = [
+      { market: redeemedWinner, position: makePosition({ yes: 0n, no: 0n }) },
+      { market: actualLoser, position: makePosition({ yes: 0n, no: 5_000_000n }) },
+      { market: v1Winner, position: makePosition({ yes: 9_720_000n, no: 0n }) },
+    ];
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <LocaleProvider>
+          <MobileMePage />
+        </LocaleProvider>
+      </QueryClientProvider>
+    );
+
+    const settledTab = await screen.findByRole("tab", { name: /Settled/i });
+    await userEvent.click(settledTab);
+
+    const redeemedCard = (await screen.findByText("Redeemed Winner Market")).closest("a")!;
+    const loserCard = screen.getByText("Actual Loser Market").closest("a")!;
+    const v1Card = screen.getByText("Legacy V1 Winner Market").closest("a")!;
+
+    expect(redeemedCard.textContent).not.toContain("Lost · Value 0");
+    expect(redeemedCard.textContent).toContain("—");
+    expect(v1Card.textContent).not.toContain("Lost · Value 0");
+    expect(v1Card.textContent).toContain("—");
+    expect(loserCard.textContent).toContain("Lost · Value 0");
   });
 });

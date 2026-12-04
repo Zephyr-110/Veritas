@@ -80,10 +80,6 @@ vi.mock("@solana/wallet-adapter-react", () => ({
   useAnchorWallet: () => null,
 }));
 
-vi.mock("@solana/wallet-adapter-react-ui", () => ({
-  WalletModalProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
-}));
-
 vi.mock("@/hooks/use-program", () => ({
   useProgram: () => ({
     programId: new PublicKey("CYVpaizqcMaoqPfBaMABPAH3xpPaC6iCuWiViXjeHuER"),

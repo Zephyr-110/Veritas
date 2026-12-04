@@ -25,10 +25,6 @@ vi.mock("@solana/wallet-adapter-react", () => ({
   useWallet: () => walletState,
 }));
 
-vi.mock("@solana/wallet-adapter-react-ui", () => ({
-  WalletModalProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
-}));
-
 const sendSandboxIxsMock = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/sandbox-send", () => ({
   sendSandboxIxs: sendSandboxIxsMock,

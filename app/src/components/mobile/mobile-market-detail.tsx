@@ -942,6 +942,7 @@ export function MobileMarketDetailPage() {
           durationSec={marketDurationSec(market)}
           thresholdValue={Number(market.threshold) * 10 ** -market.priceDecimals}
           thresholdLabel={humanThreshold}
+          settleAbove={market.settleAbove}
         />
       ) : null}
 

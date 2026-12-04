@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import type { ReactNode } from "react";
 import { act, render, screen, cleanup } from "@testing-library/react";
@@ -8,6 +10,8 @@ const navMock = vi.hoisted(() => ({
   pathname: "/markets",
   lastWallets: [] as unknown[],
   lastOnError: null as ((err: { name?: string; message?: string }) => void) | null,
+  connectionRenders: 0,
+  connectionConfigs: [] as unknown[],
 }));
 
 vi.mock("next/navigation", () => ({
@@ -15,7 +19,17 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("@solana/wallet-adapter-react", () => ({
-  ConnectionProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
+  ConnectionProvider: ({
+    children,
+    config,
+  }: {
+    children: ReactNode;
+    config?: unknown;
+  }) => {
+    navMock.connectionRenders += 1;
+    navMock.connectionConfigs.push(config);
+    return <>{children}</>;
+  },
   WalletProvider: ({
     children,
     wallets,
@@ -33,10 +47,6 @@ vi.mock("@solana/wallet-adapter-react", () => ({
   useWallet: () => ({ publicKey: null, connected: false }),
 }));
 
-vi.mock("@solana/wallet-adapter-react-ui", () => ({
-  WalletModalProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
-}));
-
 import { STORAGE_KEY } from "@/lib/constants";
 import { setLocale } from "@/i18n/store";
 const { Providers, LEGACY_DEFAULT_RPC, loadSettings, useRefresh, useToasts, MAX_ERR_TOAST_MS } =
@@ -48,6 +58,8 @@ afterEach(() => {
   navMock.pathname = "/markets";
   navMock.lastWallets = [];
   navMock.lastOnError = null;
+  navMock.connectionRenders = 0;
+  navMock.connectionConfigs = [];
   vi.restoreAllMocks();
 });
 
@@ -407,5 +419,60 @@ describe("ToastViewport and desktop wallet isolation", () => {
     } finally {
       window.localStorage.removeItem("veritas.locale");
     }
+  });
+
+  it("keeps ConnectionProvider stable across toast push/dismiss, bump(), and locale switches, without importing wallet-adapter-react-ui", async () => {
+    function ComboProbe() {
+      const { push, dismiss } = useToasts();
+      const { bump } = useRefresh();
+      return (
+        <div>
+          <button
+            type="button"
+            onClick={() => {
+              const id = push("info", "Hello toast");
+              dismiss(id);
+            }}
+          >
+            toast-cycle
+          </button>
+          <button type="button" onClick={bump}>
+            bump-now
+          </button>
+        </div>
+      );
+    }
+
+    render(
+      <Providers>
+        <ComboProbe />
+      </Providers>
+    );
+
+    const rendersAfterMount = navMock.connectionRenders;
+    const initialConfig = navMock.connectionConfigs[navMock.connectionConfigs.length - 1];
+    expect(initialConfig).toEqual({ commitment: "confirmed" });
+
+    // Toast push/dismiss and bump() must NOT re-render ConnectionProvider or replace config
+    await act(async () => {
+      screen.getByRole("button", { name: "toast-cycle" }).click();
+      screen.getByRole("button", { name: "bump-now" }).click();
+    });
+    expect(navMock.connectionRenders).toBe(rendersAfterMount);
+
+    // Even when locale switches and SettingsInner re-renders, config keeps strict referential identity
+    await act(async () => {
+      setLocale("zh");
+    });
+    for (const cfg of navMock.connectionConfigs) {
+      expect(cfg).toBe(initialConfig);
+    }
+
+    // Regression guard: unused @solana/wallet-adapter-react-ui (and its Google Fonts CSS @import) is absent
+    const providersSrc = readFileSync(
+      path.resolve(process.cwd(), "src/components/providers.tsx"),
+      "utf8"
+    );
+    expect(providersSrc).not.toContain("@solana/wallet-adapter-react-ui");
   });
 });
