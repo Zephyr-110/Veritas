@@ -68,11 +68,10 @@ export function resolveMwaIdentity(): { name: string; uri: string; icon: string 
   if (typeof window !== "undefined" && window.location?.protocol === "https:" && window.location.host) {
     uri = `${window.location.protocol}//${window.location.host}`;
   }
-  const icon = new URL(VERITAS_MWA_IDENTITY.icon, `${uri}/`).toString();
   return {
     name: VERITAS_MWA_IDENTITY.name,
     uri,
-    icon,
+    icon: VERITAS_MWA_IDENTITY.icon,
   };
 }
 

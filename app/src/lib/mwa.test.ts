@@ -739,11 +739,11 @@ describe("Android Mobile Wallet Adapter (MWA) helpers", () => {
     }
   });
 
-  it("resolveMwaIdentity uses the active HTTPS origin and resolves icon to the absolute PNG URL", () => {
+  it("resolveMwaIdentity uses the active HTTPS origin while preserving the relative PNG icon URI", () => {
     expect(resolveMwaIdentity()).toEqual({
       name: "Veritas",
       uri: "https://veritas.zephyr110.com",
-      icon: "https://veritas.zephyr110.com/icon-512.png",
+      icon: "/icon-512.png",
     });
   });
 
