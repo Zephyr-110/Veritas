@@ -14,6 +14,7 @@ import {
   type ReactNode,
 } from "react";
 import { usePathname } from "next/navigation";
+import type { Adapter } from "@solana/wallet-adapter-base";
 import { ConnectionProvider, WalletProvider } from "@solana/wallet-adapter-react";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { Buffer } from "buffer";
@@ -25,7 +26,7 @@ import {
   STORAGE_KEY,
 } from "@/lib/constants";
 import { recordNavigation } from "@/lib/nav-history";
-import { createAndroidWallets } from "@/lib/mwa";
+import { autoConnectMobileWallet, createAndroidWallets } from "@/lib/mwa";
 import { consumeIntro } from "@/lib/intro";
 import { parsePubkey } from "@/lib/program";
 import { isMarketDetailPathname } from "@/lib/viewport";
@@ -430,7 +431,15 @@ function SettingsInner({ children }: { children: ReactNode }) {
   const t = useT();
 
   useEffect(() => {
-    setSettingsState(loadSettings());
+    const loaded = loadSettings();
+    setSettingsState((prev) =>
+      prev.rpcUrl === loaded.rpcUrl &&
+      prev.cluster === loaded.cluster &&
+      prev.programId === loaded.programId &&
+      prev.collateralMint === loaded.collateralMint
+        ? prev
+        : loaded
+    );
   }, []);
 
   const setSettings = useCallback((next: AppSettings) => {
@@ -453,9 +462,24 @@ function SettingsInner({ children }: { children: ReactNode }) {
     [settings.cluster]
   );
 
+  const suppressAutoConnectErrorsRef = useRef(false);
+
+  const handleAutoConnect = useCallback(
+    (adapter: Adapter) =>
+      autoConnectMobileWallet(adapter, {
+        onSuppressErrorsChange: (suppress) => {
+          suppressAutoConnectErrorsRef.current = suppress;
+        },
+      }),
+    []
+  );
+
   const pushToast = toastActions?.push;
   const onWalletError = useCallback(
     (err: { name?: string; message?: string }) => {
+      if (suppressAutoConnectErrorsRef.current) {
+        return;
+      }
       const tag = `${err.name ?? ""} ${err.message ?? ""}`;
       if (/WalletNotSelected|WalletNotReady|WalletLoad|WalletSignTransaction|WalletSendTransaction/i.test(tag)) {
         return;
@@ -471,7 +495,7 @@ function SettingsInner({ children }: { children: ReactNode }) {
   return (
     <SettingsContext.Provider value={settingsValue}>
       <ConnectionProvider endpoint={settings.rpcUrl} config={CONNECTION_CONFIG}>
-        <WalletProvider wallets={wallets} autoConnect onError={onWalletError}>
+        <WalletProvider wallets={wallets} autoConnect={handleAutoConnect} onError={onWalletError}>
           <GuestSessionProvider>
             <NavHistoryTracker />
             {children}

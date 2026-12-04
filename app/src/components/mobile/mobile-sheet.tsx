@@ -36,6 +36,7 @@ export function MobileSheet({
   footer,
   children,
   className,
+  backdropClassName,
   testId,
 }: {
   open: boolean;
@@ -45,6 +46,7 @@ export function MobileSheet({
   footer?: ReactNode;
   children: ReactNode;
   className?: string;
+  backdropClassName?: string;
   testId?: string;
 }) {
   const t = useT();
@@ -94,7 +96,10 @@ export function MobileSheet({
       data-testid={testId}
       role="dialog"
       aria-modal="true"
-      className="m-sheet-backdrop fixed inset-0 z-[70] flex items-end justify-center bg-black/75 backdrop-blur-sm"
+      className={cx(
+        "m-sheet-backdrop fixed inset-0 flex items-end justify-center bg-black/75 backdrop-blur-sm",
+        backdropClassName ?? "z-[70]"
+      )}
       onClick={onClose}
     >
       <div

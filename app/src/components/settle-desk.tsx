@@ -29,6 +29,7 @@ import {
 } from "@/lib/markets";
 import { logTxErrorOnce, parseTxError, isSubmissionRejection } from "@/lib/errors";
 import { type StraddlingReports, findStraddlingReports, resolveMarketWithChainlink } from "@/lib/resolve";
+import type { SendWalletLike } from "@/lib/send";
 import { useProgram } from "@/hooks/use-program";
 import { useNow } from "@/hooks/use-now";
 import { useRefresh, useSettings, useToasts } from "./providers";
@@ -463,7 +464,22 @@ function SnapshotCard({ market, now }: { market: MarketView; now: number }) {
 function ResolveButton({ market, disabled }: { market: MarketView; disabled: boolean }) {
   const program = useProgram();
   const { connection } = useConnection();
-  const wallet = useAnchorWallet();
+  const anchorWallet = useAnchorWallet();
+  const { publicKey: realPublicKey, sendTransaction } = useWallet();
+  const hasSendTx = typeof sendTransaction === "function";
+  const txWallet: SendWalletLike | null = anchorWallet
+    ? {
+        publicKey: anchorWallet.publicKey,
+        signTransaction: anchorWallet.signTransaction,
+        signAllTransactions: anchorWallet.signAllTransactions,
+        ...(hasSendTx ? { sendTransaction } : {}),
+      }
+    : realPublicKey && hasSendTx
+      ? {
+          publicKey: realPublicKey,
+          sendTransaction,
+        }
+      : null;
   const { effectivePublicKey, isSandbox, locked } = useGuestSession();
   const { busy: sandboxBusy, runSandbox } = useSandboxTx();
   const { push, dismiss } = useToasts();
@@ -516,11 +532,11 @@ function ResolveButton({ market, disabled }: { market: MarketView; disabled: boo
       );
       return;
     }
-    if (!wallet) return;
+    if (!txWallet) return;
     setBusy(true);
     let retryToastId: number | null = null;
     try {
-      const sig = await resolveMarketWithChainlink(connection, wallet, program, market, reports, {
+      const sig = await resolveMarketWithChainlink(connection, txWallet, program, market, reports, {
         onBlockhashRetry: ({ reasonKey }) => {
           if (retryToastId != null) dismiss?.(retryToastId);
           retryToastId = push("info", label, reasonKey, undefined, {
@@ -562,7 +578,7 @@ function ResolveButton({ market, disabled }: { market: MarketView; disabled: boo
         tone={isSandbox ? "secondary" : "primary"}
         busy={busy || sandboxBusy}
         disabled={busy || sandboxBusy || disabled || !reports || !program ||
-          (isSandbox ? locked || !effectivePublicKey : !wallet)}
+          (isSandbox ? locked || !effectivePublicKey : !txWallet)}
         onClick={() => void onClick()}
       >
         <StableText k={isSandbox ? "settle.sandboxManualResolve" : "settle.submitResolve"} align="center" />

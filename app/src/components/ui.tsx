@@ -32,7 +32,8 @@ import { explorerAccount, explorerTx, formatFixed, shorten } from "@/lib/format"
 import { deserializeMarket, type MarketsPageResponse } from "@/lib/market-dto";
 import type { MarketView } from "@/lib/markets";
 import { logTxErrorOnce, parseTxError } from "@/lib/errors";
-import { sendIxs, mustWallet } from "@/lib/send";
+import { markUserWalletSelect } from "@/lib/mwa";
+import { sendIxs, mustWallet, type SendWalletLike } from "@/lib/send";
 import type { ClusterName } from "@/lib/types";
 import { useI18n, useLocale, useT } from "@/i18n/provider";
 import { tPair, type Vars } from "@/i18n/store";
@@ -542,7 +543,8 @@ export function StateBlock({
 
 export function useTx() {
   const { connection } = useConnection();
-  const wallet = useAnchorWallet();
+  const anchorWallet = useAnchorWallet();
+  const { publicKey: walletPublicKey, sendTransaction } = useWallet();
   const { push, dismiss } = useToasts();
   const { bump } = useRefresh();
   const { settings } = useSettings();
@@ -557,7 +559,21 @@ export function useTx() {
     setBusy(true);
     let retryToastId: number | null = null;
     try {
-      const w = mustWallet(wallet);
+      const hasSendTx = typeof sendTransaction === "function";
+      const txWallet: SendWalletLike | null = anchorWallet
+        ? {
+            publicKey: anchorWallet.publicKey,
+            signTransaction: anchorWallet.signTransaction,
+            signAllTransactions: anchorWallet.signAllTransactions,
+            ...(hasSendTx ? { sendTransaction } : {}),
+          }
+        : walletPublicKey && hasSendTx
+          ? {
+              publicKey: walletPublicKey,
+              sendTransaction,
+            }
+          : null;
+      const w = mustWallet(txWallet);
       const ixs = await build();
       const sig = await sendIxs(connection, w, ixs, [], {
         onBlockhashRetry: ({ reasonKey }) => {
@@ -617,15 +633,12 @@ export function useWalletModalState(): [boolean, (next: boolean) => void] {
 }
 
 export function WalletButton() {
-  const { publicKey, connected, connecting, wallet, select, disconnect } = useWallet();
+  const { publicKey, connected, disconnect } = useWallet();
   if (!connected || !publicKey) {
     return (
       <Button
         type="button"
         onClick={() => {
-          if (wallet && !connected && !connecting) {
-            select(null);
-          }
           setWalletModalOpen(true);
         }}
         className="h-8 shrink-0 px-3 text-xs sm:h-9 sm:px-4"
@@ -651,7 +664,7 @@ export function WalletButton() {
 
 export function WalletConnectModal() {
   const [isOpen, setOpen] = useWalletModalState();
-  const { wallets, select } = useWallet();
+  const { wallet, wallets, connected, connecting, select, connect } = useWallet();
   const { isReal, isSandbox, hasSavedKey, entering, locked, lastError, clearError, enterSandbox } =
     useGuestSession();
   const clearErrorRef = useRef(clearError);
@@ -709,8 +722,15 @@ export function WalletConnectModal() {
                   type="button"
                   disabled={locked}
                   onClick={() => {
-                    select(w.adapter.name);
                     setOpen(false);
+                    if (wallet?.adapter.name === w.adapter.name) {
+                      if (!connected && !connecting) {
+                        void connect().catch(() => {});
+                      }
+                      return;
+                    }
+                    markUserWalletSelect();
+                    select(w.adapter.name);
                   }}
                   className="flex h-11 w-full items-center justify-between border border-[var(--card-line)] bg-[var(--seg-bg)] px-4 text-sm font-medium text-white transition-colors hover:border-[var(--line)] hover:bg-[var(--seg-thumb)] disabled:cursor-not-allowed disabled:opacity-50"
                 >

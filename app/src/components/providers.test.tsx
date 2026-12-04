@@ -9,6 +9,7 @@ import { markTxRefresh } from "@/hooks/use-markets";
 const navMock = vi.hoisted(() => ({
   pathname: "/markets",
   lastWallets: [] as unknown[],
+  lastAutoConnect: null as unknown,
   lastOnError: null as ((err: { name?: string; message?: string }) => void) | null,
   connectionRenders: 0,
   connectionConfigs: [] as unknown[],
@@ -33,13 +34,16 @@ vi.mock("@solana/wallet-adapter-react", () => ({
   WalletProvider: ({
     children,
     wallets,
+    autoConnect,
     onError,
   }: {
     children: ReactNode;
     wallets: unknown[];
+    autoConnect?: unknown;
     onError?: (err: { name?: string; message?: string }) => void;
   }) => {
     navMock.lastWallets = wallets;
+    navMock.lastAutoConnect = autoConnect ?? null;
     navMock.lastOnError = onError ?? null;
     return <>{children}</>;
   },
@@ -57,6 +61,7 @@ afterEach(() => {
   setLocale("en");
   navMock.pathname = "/markets";
   navMock.lastWallets = [];
+  navMock.lastAutoConnect = null;
   navMock.lastOnError = null;
   navMock.connectionRenders = 0;
   navMock.connectionConfigs = [];
@@ -474,5 +479,7 @@ describe("ToastViewport and desktop wallet isolation", () => {
       "utf8"
     );
     expect(providersSrc).not.toContain("@solana/wallet-adapter-react-ui");
+    expect(typeof navMock.lastAutoConnect).toBe("function");
+    expect(rendersAfterMount).toBe(1);
   });
 });

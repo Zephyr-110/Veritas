@@ -143,6 +143,14 @@ html[lang="zh-CN"] .m-hero-title:not(:has([lang])) {
   animation: m-sheet-up 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+/* Keep @solana-mobile/wallet-standard-mobile's loading spinner above MobileSheet (z-[70])
+   and MobileWalletSheet (z-[75]) so users can see MWA connection progress and tap to cancel. */
+mobile-wallet-adapter-loading-spinner {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+}
+
 /* Bottom-docked snackbar toast on mobile so confirmations stay near the thumb/action zone:
    - Tabbed routes: docked cleanly above the 54px bottom nav bar.
    - Market detail routes: docked cleanly above the sticky Buy/Settle action bar.

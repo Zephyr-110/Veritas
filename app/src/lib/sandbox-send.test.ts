@@ -523,4 +523,80 @@ describe("sendSandboxIxs", () => {
       errSpy.mockRestore();
     }
   });
+
+  it("real wallet sendIxs falls back to wallet.sendTransaction when signTransaction is unsupported (MWA 2.0 wallets)", async () => {
+    const kp = Keypair.generate();
+    const wallet = {
+      publicKey: kp.publicKey,
+      signTransaction: vi
+        .fn()
+        .mockRejectedValue(new Error("Connected wallet does not support signing transactions")),
+      sendTransaction: vi.fn().mockResolvedValue("sig-mwa-sendtx-ok"),
+    };
+    const sendRawTransaction = vi.fn();
+    const confirmTransaction = vi.fn().mockResolvedValue({ value: { err: null } });
+    const connection = {
+      getLatestBlockhash: vi.fn().mockResolvedValue({
+        blockhash: "11111111111111111111111111111111",
+        lastValidBlockHeight: 500,
+      }),
+      simulateTransaction: vi.fn().mockResolvedValue({ value: { err: null, logs: [] } }),
+      sendRawTransaction,
+      confirmTransaction,
+    } as unknown as Connection;
+
+    const sig = await sendIxs(connection, wallet, [makeDummyIx(kp.publicKey)]);
+    expect(sig).toBe("sig-mwa-sendtx-ok");
+    expect(wallet.signTransaction).toHaveBeenCalledTimes(1);
+    expect(wallet.sendTransaction).toHaveBeenCalledTimes(1);
+    expect(sendRawTransaction).not.toHaveBeenCalled();
+    expect(confirmTransaction).toHaveBeenCalledWith(
+      {
+        signature: "sig-mwa-sendtx-ok",
+        blockhash: "11111111111111111111111111111111",
+        lastValidBlockHeight: 500,
+      },
+      "confirmed"
+    );
+  });
+
+  it("real wallet sendIxs works when wallet only exposes sendTransaction (no signTransaction)", async () => {
+    const kp = Keypair.generate();
+    const wallet = {
+      publicKey: kp.publicKey,
+      sendTransaction: vi.fn().mockResolvedValue("sig-send-only-ok"),
+    };
+    const connection = {
+      getLatestBlockhash: vi.fn().mockResolvedValue({
+        blockhash: "11111111111111111111111111111111",
+        lastValidBlockHeight: 500,
+      }),
+      simulateTransaction: vi.fn().mockResolvedValue({ value: { err: null, logs: [] } }),
+      sendRawTransaction: vi.fn(),
+      confirmTransaction: vi.fn().mockResolvedValue({ value: { err: null } }),
+    } as unknown as Connection;
+
+    const sig = await sendIxs(connection, wallet, [makeDummyIx(kp.publicKey)]);
+    expect(sig).toBe("sig-send-only-ok");
+    expect(wallet.sendTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("real wallet sendIxs times out cleanly with errors.rpc when pre-sign getLatestBlockhash stalls", async () => {
+    const kp = Keypair.generate();
+    const wallet = {
+      publicKey: kp.publicKey,
+      signTransaction: vi.fn(),
+    };
+    const connection = {
+      getLatestBlockhash: vi.fn().mockImplementation(() => new Promise(() => {})),
+      simulateTransaction: vi.fn(),
+      sendRawTransaction: vi.fn(),
+      confirmTransaction: vi.fn(),
+    } as unknown as Connection;
+
+    await expect(
+      sendIxs(connection, wallet, [makeDummyIx(kp.publicKey)], [], { rpcTimeoutMs: 40 })
+    ).rejects.toThrow("errors.rpc");
+    expect(wallet.signTransaction).not.toHaveBeenCalled();
+  });
 });

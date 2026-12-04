@@ -4,14 +4,60 @@ import {
   PublicKey,
   Transaction,
   TransactionInstruction,
+  type SendOptions,
 } from "@solana/web3.js";
 import type { AnchorWalletLike } from "./program";
+
+export const DEFAULT_PRE_SIGN_RPC_TIMEOUT_MS = 15_000;
+
+export type SendWalletLike = {
+  publicKey: PublicKey;
+  signTransaction?: AnchorWalletLike["signTransaction"];
+  signAllTransactions?: AnchorWalletLike["signAllTransactions"];
+  sendTransaction?: (
+    transaction: Transaction,
+    connection: Connection,
+    options?: SendOptions
+  ) => Promise<string>;
+};
 
 export type SendIxsOptions = {
   maxBlockhashRetries?: number;
   pollIntervalMs?: number;
+  rpcTimeoutMs?: number;
   onBlockhashRetry?: (info: { attempt: number; reasonKey: "errors.blockhashRetrying" }) => void;
 };
+
+function withRpcTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  if (timeoutMs <= 0 || !Number.isFinite(timeoutMs)) return promise;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`RPC ${label} timed out after ${timeoutMs}ms (errors.rpc)`));
+    }, timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  });
+}
+
+function isUnsupportedSignTransactionError(err: unknown): boolean {
+  if (!err) return false;
+  const parts: string[] = [];
+  if (err instanceof Error) parts.push(err.message);
+  if (typeof err === "object") {
+    const anyErr = err as { message?: unknown; error?: unknown; cause?: unknown };
+    if (typeof anyErr.message === "string") parts.push(anyErr.message);
+    if (anyErr.error instanceof Error) parts.push(anyErr.error.message);
+    if (anyErr.cause instanceof Error) parts.push(anyErr.cause.message);
+  }
+  return /does not support signing transactions|signTransaction is not supported|solana:signTransaction/i.test(
+    parts.join(" ")
+  );
+}
 
 export async function verifyExpiredAndUnlanded(
   connection: Connection,
@@ -74,11 +120,19 @@ export async function verifyExpiredAndUnlanded(
   return "expired_unlanded";
 }
 
-async function simulateBeforeSign(connection: Connection, tx: Transaction): Promise<void> {
+async function simulateBeforeSign(
+  connection: Connection,
+  tx: Transaction,
+  rpcTimeoutMs: number
+): Promise<void> {
   if (typeof connection.simulateTransaction !== "function") return;
   let sim: Awaited<ReturnType<Connection["simulateTransaction"]>> | null = null;
   try {
-    sim = await connection.simulateTransaction(tx);
+    sim = await withRpcTimeout(
+      connection.simulateTransaction(tx),
+      rpcTimeoutMs,
+      "simulateTransaction"
+    );
   } catch {
     return;
   }
@@ -194,7 +248,7 @@ export async function confirmSignatureWithPolling(
 
 export async function sendIxs(
   connection: Connection,
-  wallet: AnchorWalletLike,
+  wallet: SendWalletLike,
   ixs: TransactionInstruction[],
   extraSigners: never[] = [],
   opts?: SendIxsOptions
@@ -202,6 +256,8 @@ export async function sendIxs(
   void extraSigners;
   if (!ixs.length) throw new Error("errors.noIxs");
   const maxRetries = Math.max(0, opts?.maxBlockhashRetries ?? 1);
+  const rpcTimeoutMs = opts?.rpcTimeoutMs ?? DEFAULT_PRE_SIGN_RPC_TIMEOUT_MS;
+  const sendRpcTimeoutMs = Math.max(rpcTimeoutMs, 20_000);
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     const timings: Record<string, number> = { attempt };
@@ -210,7 +266,11 @@ export async function sendIxs(
     let latest: { blockhash: string; lastValidBlockHeight: number };
     if (typeof connection.simulateTransaction === "function") {
       const tSimBh = Date.now();
-      const simLatest = await connection.getLatestBlockhash("confirmed");
+      const simLatest = await withRpcTimeout(
+        connection.getLatestBlockhash("confirmed"),
+        rpcTimeoutMs,
+        "getLatestBlockhash"
+      );
       timings.simBlockhashMs = Date.now() - tSimBh;
 
       const simTx = new Transaction();
@@ -219,15 +279,23 @@ export async function sendIxs(
       simTx.add(...ixs);
 
       const tSim = Date.now();
-      await simulateBeforeSign(connection, simTx);
+      await simulateBeforeSign(connection, simTx, rpcTimeoutMs);
       timings.simulateMs = Date.now() - tSim;
 
       const tSignBh = Date.now();
-      latest = await connection.getLatestBlockhash("confirmed");
+      latest = await withRpcTimeout(
+        connection.getLatestBlockhash("confirmed"),
+        rpcTimeoutMs,
+        "getLatestBlockhash"
+      );
       timings.signBlockhashMs = Date.now() - tSignBh;
     } else {
       const tSignBh = Date.now();
-      latest = await connection.getLatestBlockhash("confirmed");
+      latest = await withRpcTimeout(
+        connection.getLatestBlockhash("confirmed"),
+        rpcTimeoutMs,
+        "getLatestBlockhash"
+      );
       timings.signBlockhashMs = Date.now() - tSignBh;
     }
 
@@ -236,38 +304,77 @@ export async function sendIxs(
     tx.recentBlockhash = latest.blockhash;
     tx.add(...ixs);
 
-    let signed: Transaction;
-    const tSign = Date.now();
-    try {
-      signed = await wallet.signTransaction(tx);
-      timings.signMs = Date.now() - tSign;
-    } catch (err) {
-      timings.signMs = Date.now() - tSign;
-      logTxError("wallet.signTransaction", err);
-      throw err;
+    let sig: string;
+    let usedWalletSend = false;
+    let signed: Transaction | null = null;
+
+    if (typeof wallet.signTransaction === "function") {
+      const tSign = Date.now();
+      try {
+        signed = await wallet.signTransaction(tx);
+        timings.signMs = Date.now() - tSign;
+      } catch (err) {
+        timings.signMs = Date.now() - tSign;
+        if (isUnsupportedSignTransactionError(err) && typeof wallet.sendTransaction === "function") {
+          usedWalletSend = true;
+        } else {
+          logTxError("wallet.signTransaction", err);
+          throw err;
+        }
+      }
+    } else if (typeof wallet.sendTransaction === "function") {
+      usedWalletSend = true;
+    } else {
+      throw new Error("errors.connectWallet");
     }
 
-    let sig: string;
     const tSend = Date.now();
-    try {
-      sig = await connection.sendRawTransaction(signed.serialize(), {
-        skipPreflight: false,
-        preflightCommitment: "confirmed",
-      });
-      timings.sendMs = Date.now() - tSend;
-    } catch (err) {
-      timings.sendMs = Date.now() - tSend;
-      timings.totalMs = Date.now() - tStart;
-      if (isBlockhashExpiredError(err) && attempt < maxRetries) {
-        logTxError(`sendRawTransaction.blockhashRetry(${JSON.stringify(timings)})`, err);
-        opts?.onBlockhashRetry?.({
-          attempt: attempt + 1,
-          reasonKey: "errors.blockhashRetrying",
+    if (usedWalletSend) {
+      try {
+        sig = await wallet.sendTransaction!(tx, connection, {
+          skipPreflight: false,
+          preflightCommitment: "confirmed",
         });
-        continue;
+        timings.sendMs = Date.now() - tSend;
+      } catch (err) {
+        timings.sendMs = Date.now() - tSend;
+        timings.totalMs = Date.now() - tStart;
+        if (isBlockhashExpiredError(err) && attempt < maxRetries) {
+          logTxError(`wallet.sendTransaction.blockhashRetry(${JSON.stringify(timings)})`, err);
+          opts?.onBlockhashRetry?.({
+            attempt: attempt + 1,
+            reasonKey: "errors.blockhashRetrying",
+          });
+          continue;
+        }
+        logTxError("wallet.sendTransaction", err);
+        throw err;
       }
-      logTxError("sendRawTransaction", err);
-      throw err;
+    } else {
+      try {
+        sig = await withRpcTimeout(
+          connection.sendRawTransaction(signed!.serialize(), {
+            skipPreflight: false,
+            preflightCommitment: "confirmed",
+          }),
+          sendRpcTimeoutMs,
+          "sendRawTransaction"
+        );
+        timings.sendMs = Date.now() - tSend;
+      } catch (err) {
+        timings.sendMs = Date.now() - tSend;
+        timings.totalMs = Date.now() - tStart;
+        if (isBlockhashExpiredError(err) && attempt < maxRetries) {
+          logTxError(`sendRawTransaction.blockhashRetry(${JSON.stringify(timings)})`, err);
+          opts?.onBlockhashRetry?.({
+            attempt: attempt + 1,
+            reasonKey: "errors.blockhashRetrying",
+          });
+          continue;
+        }
+        logTxError("sendRawTransaction", err);
+        throw err;
+      }
     }
 
     const tConfirm = Date.now();
@@ -315,8 +422,12 @@ export async function sendIxs(
   throw new Error("errors.blockhash");
 }
 
-export function mustWallet(wallet: AnchorWalletLike | null | undefined): AnchorWalletLike {
-  if (!wallet?.publicKey || wallet.publicKey.equals(PublicKey.default)) {
+export function mustWallet(wallet: SendWalletLike | null | undefined): SendWalletLike {
+  if (
+    !wallet?.publicKey ||
+    wallet.publicKey.equals(PublicKey.default) ||
+    (typeof wallet.signTransaction !== "function" && typeof wallet.sendTransaction !== "function")
+  ) {
     throw new Error("errors.connectWallet");
   }
   return wallet;

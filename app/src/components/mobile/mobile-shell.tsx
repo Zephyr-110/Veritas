@@ -26,6 +26,7 @@ import {
 } from "@/lib/constants";
 import { pickSandboxQuickMarket } from "@/lib/display";
 import { explorerAccount, formatFixed, shorten } from "@/lib/format";
+import { markUserWalletSelect } from "@/lib/mwa";
 import { deserializeMarket, type MarketsPageResponse } from "@/lib/market-dto";
 import type { MarketView } from "@/lib/markets";
 import type { ClusterName } from "@/lib/types";
@@ -89,6 +90,7 @@ function MobileWalletSheet() {
       open={isOpen}
       onClose={() => setOpen(false)}
       testId="mobile-wallet-sheet"
+      backdropClassName="z-[75]"
       title={
         connected && publicKey ? (
           <StableText k="mobile.walletConnected" />
@@ -209,6 +211,7 @@ function MobileWalletSheet() {
                         }
                         return;
                       }
+                      markUserWalletSelect();
                       select(w.adapter.name);
                     }}
                     className="flex h-12 w-full items-center justify-between border border-[var(--card-line)] bg-[var(--seg-bg)] px-4 text-sm font-medium text-white transition-colors active:bg-[var(--seg-thumb)] disabled:cursor-not-allowed disabled:opacity-50"
@@ -926,7 +929,7 @@ const MOBILE_TABS = [
 export function MobileShell({ children }: { children: ReactNode }) {
   const pathname = usePathname() || "/";
   const { connection } = useConnection();
-  const { publicKey, connected, connecting, wallet, select } = useWallet();
+  const { publicKey, connected } = useWallet();
   const { settings } = useSettings();
   const { mode, balance, balanceStale, locked } = useGuestSession();
   const { hidden: hideBalances } = useBalanceVisibility();
@@ -1012,7 +1015,6 @@ export function MobileShell({ children }: { children: ReactNode }) {
                 type="button"
                 data-testid="mobile-connect-btn"
                 onClick={() => {
-                  if (wallet && !connected && !connecting) select(null);
                   openWalletModal();
                 }}
                 className="h-8 px-3 text-xs"

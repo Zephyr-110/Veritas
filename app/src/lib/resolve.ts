@@ -12,8 +12,7 @@ import { snapshotMatches, type DecodedMarketSnapshot } from "./codec";
 import { CHAINLINK_OCR2_PROGRAM_ID } from "./constants";
 import { ixResolveMarket } from "./instructions";
 import { fetchMarketSnapshot, type MarketView } from "./markets";
-import type { AnchorWalletLike } from "./program";
-import { sendIxs, type SendIxsOptions } from "./send";
+import { sendIxs, type SendIxsOptions, type SendWalletLike } from "./send";
 
 const OCR2_PROGRAM_KEY = new PublicKey(CHAINLINK_OCR2_PROGRAM_ID);
 const MAX_SIGNATURE_PAGES = 20;
@@ -234,7 +233,7 @@ export async function findStraddlingReports(
 
 export async function resolveMarketWithChainlink(
   connection: Connection,
-  wallet: AnchorWalletLike,
+  wallet: SendWalletLike,
   program: Program<PredictionMarket>,
   market: MarketView,
   prepared?: StraddlingReports,

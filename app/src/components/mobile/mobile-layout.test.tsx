@@ -663,4 +663,33 @@ describe("Independent mobile layout & shell", () => {
     expect(mocks.toastsCtx.push).toHaveBeenCalledWith("info", "Link copied", expectedUrl);
     expect(screen.getByTestId("ruling-evidence")).toBeInTheDocument();
   });
+
+  it("stacks MobileWalletSheet above trade sheets, lifts MWA loading spinner above sheets, and preserves stored wallet selection on connect button tap", async () => {
+    const user = userEvent.setup();
+    const mobileCss = readFileSync(path.resolve(process.cwd(), "src/app/mobile.css"), "utf8");
+    expect(mobileCss).toMatch(/mobile-wallet-adapter-loading-spinner\s*\{[^}]*z-index:\s*90;/);
+
+    mocks.wallet.wallet = { adapter: { name: "Mobile Wallet Adapter" }, readyState: "Loadable" };
+    mocks.wallet.connected = false;
+    mocks.wallet.connecting = false;
+    mockMatchMedia(true);
+
+    render(
+      <LocaleProvider>
+        <ViewportProvider initialIsMobile={true}>
+          <AppShell>
+            <div>Home</div>
+          </AppShell>
+        </ViewportProvider>
+      </LocaleProvider>
+    );
+
+    await user.click(screen.getByTestId("mobile-connect-btn"));
+    expect(mocks.wallet.select).not.toHaveBeenCalledWith(null);
+    const walletSheet = screen.getByTestId("mobile-wallet-sheet");
+    expect(walletSheet.className).toContain("z-[75]");
+    expect(walletSheet.className).not.toContain("z-[70]");
+
+    await user.keyboard("{Escape}");
+  });
 });
