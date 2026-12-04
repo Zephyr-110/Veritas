@@ -731,6 +731,8 @@
     "walletSessionTimeout": "等待手机钱包响应超时。请确认已安装 Phantom 等 Solana 钱包并允许浏览器访问本机应用，或先关闭代理对 127.0.0.1 的接管后重试。",
     "walletSessionClosed": "与钱包的连接已中断，请重新发起连接或签名。",
     "walletNotFound": "未检测到支持移动钱包协议的 Solana 钱包（如 Phantom / Solflare）。",
+    "walletNotLaunched": "未能拉起手机钱包应用，请重试以唤起钱包并签名。",
+    "walletReauthFailed": "钱包会话已过期或签名前重授权失败，请重新连接后重试。",
     "walletUnsupported": "当前浏览器环境不支持移动钱包连接，请改用 HTTPS 下的 Chrome 等浏览器。",
     "sandboxIpLimit": "当前 IP 24 小时内沙盒领币次数已达上限（5 次），请连接真实钱包继续。",
     "sandboxDailyCap": "今日 Devnet 测试 SOL 发放额度已达上限，请连接真实钱包或明日再试。",
@@ -825,6 +827,11 @@
     "payout": "模拟胜出 1:1 兑付",
     "feeLine": "费率：动态——开盘每腿 0.50%，临近到期向 3.00% 爬升；100% 归在场做市商，协议零抽成。",
     "submitCta": "连接钱包提交真实交易（当前为模拟）"
+  },
+  "mwa": {
+    "relaunchTitle": "未能拉起钱包",
+    "relaunchBody": "浏览器未能自动唤起手机钱包应用，请点击下方按钮重新拉起钱包签名。",
+    "relaunchAction": "重新拉起钱包"
   },
   "mobile": {
     "tabHome": "首页",

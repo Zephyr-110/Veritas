@@ -731,6 +731,8 @@
     "walletSessionTimeout": "Timed out waiting for the mobile wallet socket. Confirm a Solana wallet (e.g. Phantom) is installed, allow local device access, and bypass 127.0.0.1 in any VPN/proxy.",
     "walletSessionClosed": "The wallet session closed before completing. Please reconnect and try again.",
     "walletNotFound": "No installed Solana wallet supporting Mobile Wallet Adapter (e.g. Phantom or Solflare) was found.",
+    "walletNotLaunched": "Could not open the mobile wallet app. Tap again to launch your wallet and sign.",
+    "walletReauthFailed": "Wallet session expired or could not reauthorize before signing. Reconnect and try again.",
     "walletUnsupported": "This browser environment does not support Mobile Wallet Adapter. Open this page in Chrome over HTTPS.",
     "sandboxIpLimit": "This IP has reached the 24h Sandbox Account (Devnet) claim limit (5). Connect a real wallet to continue.",
     "sandboxDailyCap": "Daily Devnet SOL sandbox disbursement limit reached. Connect a real wallet or retry tomorrow.",
@@ -825,6 +827,11 @@
     "payout": "Simulated 1:1 Payout",
     "feeLine": "Fee rate: dynamic — 0.50% per leg at open, rising toward 3.00% near expiry; 100% to active makers, zero protocol take.",
     "submitCta": "Connect wallet to execute on-chain (Sim)"
+  },
+  "mwa": {
+    "relaunchTitle": "Wallet did not open",
+    "relaunchBody": "The browser did not open your mobile wallet app. Tap below to launch it directly and sign.",
+    "relaunchAction": "Open wallet"
   },
   "mobile": {
     "tabHome": "Home",

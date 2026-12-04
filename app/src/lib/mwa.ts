@@ -23,9 +23,43 @@ export const WALLET_NAME_STORAGE_KEY = "walletName";
 
 export const MWA_SIGN_TIMEOUT_MS = 60_000;
 export const MWA_RETURN_GRACE_MS = 8_000;
-export const MWA_LAUNCH_CHECK_MS = 12_000;
+export const MWA_LAUNCH_CHECK_MS = 8_000;
 
 export type MwaChain = "solana:devnet" | "solana:testnet" | "solana:mainnet";
+
+export type MwaGuardContext = {
+  didLeavePage: boolean;
+  didHidePage: boolean;
+  elapsedMs: number;
+};
+
+export class MwaWalletNotLaunchedError extends Error {
+  readonly code = "ERROR_WALLET_NOT_LAUNCHED";
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "MwaWalletNotLaunchedError";
+  }
+}
+
+export class MwaReauthClearedError extends Error {
+  readonly code = "ERROR_REAUTH_CLEARED";
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "MwaReauthClearedError";
+  }
+}
+
+export function resolveMwaIdentity(): { name: string; uri: string; icon: string } {
+  let uri: string = VERITAS_MWA_IDENTITY.uri;
+  if (typeof window !== "undefined" && window.location?.protocol === "https:" && window.location.host) {
+    uri = `${window.location.protocol}//${window.location.host}`;
+  }
+  return {
+    name: VERITAS_MWA_IDENTITY.name,
+    uri,
+    icon: VERITAS_MWA_IDENTITY.icon,
+  };
+}
 
 type LoopbackRequestInit = RequestInit & {
   targetAddressSpace?: "loopback" | "local" | "public";
@@ -95,25 +129,11 @@ function getStorageSafe(): Storage | null {
   }
 }
 
-function readPersistedLoopbackConfirmed(): boolean {
-  const storage = getStorageSafe();
-  if (!storage) return false;
-  try {
-    return storage.getItem(MWA_LOOPBACK_CONFIRMED_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function writePersistedLoopbackConfirmed(confirmed: boolean): void {
+function clearLegacyLoopbackConfirmedFlag(): void {
   const storage = getStorageSafe();
   if (!storage) return;
   try {
-    if (confirmed) {
-      storage.setItem(MWA_LOOPBACK_CONFIRMED_KEY, "1");
-    } else {
-      storage.removeItem(MWA_LOOPBACK_CONFIRMED_KEY);
-    }
+    storage.removeItem(MWA_LOOPBACK_CONFIRMED_KEY);
   } catch {
     /* storage unavailable */
   }
@@ -342,8 +362,8 @@ export function createResilientMwaAuthorizationCache(
 /**
  * If a valid MWA authorization is cached in `localStorage` (meaning the user connected and
  * never clicked Disconnect), ensure `localStorage["walletName"]` is also populated before
- * `WalletProvider` initializes `useLocalStorage("walletName", null)`, and restore Chrome 158's
- * loopback confirmation state across page reloads.
+ * `WalletProvider` initializes `useLocalStorage("walletName", null)`.
+ * Never overrides browser-reported loopback permission state.
  */
 export function syncStoredMwaWalletSelection(defaultChain: MwaChain): boolean {
   const storage = getStorageSafe();
@@ -358,7 +378,6 @@ export function syncStoredMwaWalletSelection(defaultChain: MwaChain): boolean {
     if (!currentName || currentName === "null") {
       storage.setItem(WALLET_NAME_STORAGE_KEY, JSON.stringify(SolanaMobileWalletAdapterWalletName));
     }
-    loopbackSessionConfirmed = true;
     return true;
   } catch {
     return false;
@@ -440,12 +459,11 @@ function createLoopbackPromptProxy(realStatus: PermissionStatus): LoopbackPrompt
     get state(): PermissionState {
       if (realStatus.state === "denied") {
         loopbackSessionConfirmed = false;
-        writePersistedLoopbackConfirmed(false);
         return "denied";
       }
       if (realStatus.state !== "prompt") return realStatus.state;
       if (overriddenState !== null) return overriddenState;
-      if (loopbackSessionConfirmed || readPersistedLoopbackConfirmed()) return "granted";
+      if (loopbackSessionConfirmed) return "granted";
       return realStatus.state;
     },
     get onchange() {
@@ -622,6 +640,7 @@ export function installAndroidLoopbackFetchCompat(
 
   const currentFetch = window.fetch as PatchedFetch;
   if (currentFetch[LOOPBACK_FETCH_PATCHED]) return null;
+  clearLegacyLoopbackConfirmedFlag();
 
   const perms = typeof navigator !== "undefined" ? navigator.permissions : undefined;
   const currentQuery = perms?.query as PatchedPermissionsQuery | undefined;
@@ -638,7 +657,6 @@ export function installAndroidLoopbackFetchCompat(
       }
       if (realStatus.state === "denied") {
         loopbackSessionConfirmed = false;
-        writePersistedLoopbackConfirmed(false);
         if (activePromptProxy?.__realStatus === realStatus) {
           activePromptProxy = null;
         }
@@ -701,7 +719,6 @@ export function installAndroidLoopbackFetchCompat(
     activePromptProxy = null;
     didUnblockPromptInSession = false;
     loopbackSessionConfirmed = false;
-    writePersistedLoopbackConfirmed(false);
   };
 }
 
@@ -809,22 +826,140 @@ export function ensureMwaUserActivation(): Promise<void> {
   });
 }
 
+export function promptMwaRelaunch(opts?: {
+  title?: string;
+  body?: string;
+  actionLabel?: string;
+  testId?: string;
+}): Promise<void> {
+  if (typeof document === "undefined") {
+    return Promise.reject(
+      new MwaWalletNotLaunchedError("Mobile wallet app did not open (ERROR_WALLET_NOT_LAUNCHED)")
+    );
+  }
+  const modalTestId = opts?.testId ?? "mwa-relaunch-modal";
+
+  return new Promise<void>((resolve, reject) => {
+    document.querySelector(`[data-testid='${modalTestId}']`)?.remove();
+
+    const backdrop = document.createElement("div");
+    backdrop.dataset.testid = modalTestId;
+    backdrop.setAttribute("role", "dialog");
+    backdrop.setAttribute("aria-modal", "true");
+    backdrop.style.cssText =
+      "position:fixed;inset:0;z-index:2147483647;display:flex;align-items:flex-end;justify-content:center;background:rgba(0,0,0,0.72);padding:16px;";
+
+    const card = document.createElement("div");
+    card.style.cssText =
+      "width:100%;max-width:440px;background:var(--float-bg,#121216);border:1px solid var(--line,rgba(255,255,255,0.16));padding:20px;display:flex;flex-direction:column;gap:12px;color:var(--ink-strong,#fff);font-family:inherit;";
+
+    const title = document.createElement("div");
+    title.textContent = opts?.title ?? t("mwa.relaunchTitle");
+    title.style.cssText = "font-size:15px;font-weight:600;line-height:1.3;";
+    card.appendChild(title);
+
+    const bodyText = opts?.body ?? t("mwa.relaunchBody");
+    if (bodyText) {
+      const body = document.createElement("p");
+      body.textContent = bodyText;
+      body.style.cssText = "margin:0;font-size:13px;line-height:1.45;color:var(--ink-2,#a1a1aa);";
+      card.appendChild(body);
+    }
+
+    const actions = document.createElement("div");
+    actions.style.cssText = "display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:4px;";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.dataset.testid = "mwa-relaunch-cancel";
+    cancelBtn.textContent = t("common.cancel");
+    cancelBtn.style.cssText =
+      "height:44px;border:1px solid var(--line,rgba(255,255,255,0.16));background:var(--seg-bg,rgba(255,255,255,0.06));color:var(--ink,#d4d4d8);font-size:14px;font-weight:500;cursor:pointer;";
+
+    const confirmBtn = document.createElement("button");
+    confirmBtn.type = "button";
+    confirmBtn.dataset.testid = "mwa-relaunch-confirm";
+    confirmBtn.textContent = opts?.actionLabel ?? t("mwa.relaunchAction");
+    confirmBtn.style.cssText =
+      "height:44px;border:1px solid var(--ink-strong,#fff);background:var(--ink-strong,#fff);color:var(--bg,#09090b);font-size:14px;font-weight:600;cursor:pointer;";
+
+    let settled = false;
+    const cleanup = () => {
+      window.removeEventListener("keydown", onKeyDown);
+      backdrop.remove();
+    };
+    const cancel = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(
+        new MwaWalletNotLaunchedError(
+          "Mobile wallet app did not open and relaunch was cancelled (ERROR_WALLET_NOT_LAUNCHED)"
+        )
+      );
+    };
+    const confirm = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") cancel();
+    };
+
+    backdrop.addEventListener("click", (ev) => {
+      if (ev.target === backdrop) cancel();
+    });
+    cancelBtn.addEventListener("click", cancel);
+    confirmBtn.addEventListener("click", confirm);
+    window.addEventListener("keydown", onKeyDown);
+
+    actions.appendChild(cancelBtn);
+    actions.appendChild(confirmBtn);
+    card.appendChild(actions);
+    backdrop.appendChild(card);
+    document.body.appendChild(backdrop);
+    confirmBtn.focus();
+  });
+}
+
+function isUnsupportedSignTransactionErr(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /does not support signing transactions|signTransaction is not supported/i.test(msg);
+}
+
+function isUnlaunchedWalletError(err: unknown): boolean {
+  if (err instanceof MwaWalletNotLaunchedError) return true;
+  if (err instanceof MwaReauthClearedError) return false;
+  if (isUnsupportedSignTransactionErr(err)) return false;
+  const msg = err instanceof Error ? `${err.name} ${err.message}` : String(err ?? "");
+  if (/ERROR_ASSOCIATION_CANCELLED|cancelled by user/i.test(msg)) return false;
+  return /ERROR_WALLET_NOT_FOUND|ERROR_SESSION_TIMEOUT|ERROR_WALLET_NOT_LAUNCHED|Found no installed wallet|Timed out waiting for the wallet/i.test(
+    msg
+  );
+}
+
 /**
- * Guards an MWA signing/sending operation against three real mobile hang modes:
+ * Guards an MWA signing/sending operation against mobile hang and silent-block modes:
  * 1. `@solana-mobile/wallet-standard-mobile@0.7.1`'s `#transact` (`cancelOnDisconnect=false`)
  *    entering `await new Promise(() => {})` forever when `#performReauthorization` fails and
  *    calls `this.#disconnect()` -> `authorizationCache.clear()`.
- * 2. `@solana-mobile/mobile-wallet-adapter-protocol@3.0.2`'s `startScenario` never rejecting
+ * 2. Distinguishes "wallet never opened" (`!didLeavePage` -> offers a fresh-gesture relaunch
+ *    button and throws `MwaWalletNotLaunchedError`, never blaming user rejection) from
+ *    "reauthorization cleared after leaving page" (`MwaReauthClearedError`) and real in-wallet
+ *    rejections.
+ * 3. `@solana-mobile/mobile-wallet-adapter-protocol@3.0.2`'s `startScenario` never rejecting
  *    on clean WebSocket close (`wasClean: true`) or when the user swipes away the wallet app
  *    and returns to Chrome without tapping Reject.
- * 3. Chrome silently dropping external wallet intent redirects when transient user activation
- *    expired during pre-sign RPC calls.
  */
 export function runWithMwaTxGuard<T>(
   operation: () => Promise<T>,
   hooks: {
-    registerAbort: (abort: (err: Error) => void) => () => void;
+    registerAbort: (abort: (errOrFactory: Error | ((ctx: MwaGuardContext) => Error)) => void) => () => void;
     ensureActivation?: () => Promise<void>;
+    promptRelaunch?: () => Promise<void>;
+    canRelaunch?: () => boolean;
     opts?: MwaTxGuardOptions;
   }
 ): Promise<T> {
@@ -832,13 +967,16 @@ export function runWithMwaTxGuard<T>(
   const returnGraceMs = hooks.opts?.returnGraceMs ?? MWA_RETURN_GRACE_MS;
   const launchCheckMs = hooks.opts?.launchCheckMs ?? MWA_LAUNCH_CHECK_MS;
   const checkActivation = hooks.ensureActivation ?? ensureMwaUserActivation;
+  const offerRelaunch = hooks.promptRelaunch ?? promptMwaRelaunch;
 
-  const executeGuarded = () =>
+  const executeAttempt = (attempt: number): Promise<T> =>
     new Promise<T>((resolve, reject) => {
       let settled = false;
       let didLeavePage = false;
+      let didHidePage = false;
       let launchElapsedMs = 0;
       let totalElapsedMs = 0;
+      const startedAt = Date.now();
       let returnTimer: ReturnType<typeof setTimeout> | undefined;
       let tickInterval: ReturnType<typeof setInterval> | undefined;
       let unregisterAbort: (() => void) | null = null;
@@ -853,6 +991,12 @@ export function runWithMwaTxGuard<T>(
           tickInterval = undefined;
         }
       };
+
+      const snapshotContext = (): MwaGuardContext => ({
+        didLeavePage,
+        didHidePage,
+        elapsedMs: Date.now() - startedAt,
+      });
 
       const finish = (outcome: { ok: true; value: T } | { ok: false; err: unknown }) => {
         if (settled) return;
@@ -869,12 +1013,49 @@ export function runWithMwaTxGuard<T>(
           window.removeEventListener("blur", onBlur);
           window.removeEventListener("focus", onFocus);
         }
-        if (!outcome.ok) {
-          removeOrphanedMwaSpinners();
-          reject(outcome.err);
-        } else {
+        if (outcome.ok) {
           resolve(outcome.value);
+          return;
         }
+
+        removeOrphanedMwaSpinners();
+        const err = outcome.err;
+
+        // If the wallet app never came to the foreground (`!didLeavePage`), distinguish it
+        // cleanly from an in-wallet rejection and offer one fresh-gesture relaunch attempt.
+        if (!didLeavePage && isUnlaunchedWalletError(err)) {
+          const canRetry = attempt === 0 && (hooks.canRelaunch ? hooks.canRelaunch() : true);
+          if (canRetry) {
+            offerRelaunch()
+              .then(() => executeAttempt(attempt + 1))
+              .then(resolve, (retryErr) => {
+                if (retryErr instanceof MwaWalletNotLaunchedError) {
+                  reject(
+                    retryErr.cause
+                      ? retryErr
+                      : new MwaWalletNotLaunchedError(retryErr.message, { cause: err })
+                  );
+                } else {
+                  reject(retryErr);
+                }
+              });
+            return;
+          }
+          if (err instanceof MwaWalletNotLaunchedError) {
+            reject(err);
+            return;
+          }
+          const detail = err instanceof Error ? err.message : String(err ?? "");
+          reject(
+            new MwaWalletNotLaunchedError(
+              `Mobile wallet app did not open (${detail}) (ERROR_WALLET_NOT_LAUNCHED)`,
+              { cause: err }
+            )
+          );
+          return;
+        }
+
+        reject(err);
       };
 
       const scheduleReturnGrace = () => {
@@ -907,6 +1088,7 @@ export function runWithMwaTxGuard<T>(
         if (typeof document === "undefined") return;
         if (document.hidden) {
           didLeavePage = true;
+          didHidePage = true;
           if (returnTimer !== undefined) {
             clearTimeout(returnTimer);
             returnTimer = undefined;
@@ -916,7 +1098,10 @@ export function runWithMwaTxGuard<T>(
         }
       };
 
-      unregisterAbort = hooks.registerAbort((err) => finish({ ok: false, err }));
+      unregisterAbort = hooks.registerAbort((errOrFactory) => {
+        const err = typeof errOrFactory === "function" ? errOrFactory(snapshotContext()) : errOrFactory;
+        finish({ ok: false, err });
+      });
 
       if (typeof document !== "undefined") {
         document.addEventListener("visibilitychange", onVisibilityChange);
@@ -936,7 +1121,9 @@ export function runWithMwaTxGuard<T>(
           if (launchElapsedMs >= launchCheckMs) {
             finish({
               ok: false,
-              err: new Error("Timed out waiting for the wallet to connect (ERROR_SESSION_TIMEOUT)"),
+              err: new MwaWalletNotLaunchedError(
+                `Mobile wallet app did not open within ${launchCheckMs}ms (ERROR_WALLET_NOT_LAUNCHED)`
+              ),
             });
             return;
           }
@@ -964,9 +1151,9 @@ export function runWithMwaTxGuard<T>(
     });
 
   if (!hooks.ensureActivation && !isUserActivationExpired()) {
-    return executeGuarded();
+    return executeAttempt(0);
   }
-  return checkActivation().then(executeGuarded);
+  return checkActivation().then(() => executeAttempt(0));
 }
 
 /**
@@ -1044,21 +1231,25 @@ export async function autoConnectMobileWallet(
 
 function hardenMwaAdapter(
   adapter: SolanaMobileWalletAdapter,
-  inFlightAborts: Set<(err: Error) => void>,
+  inFlightAborts: Set<(errOrFactory: Error | ((ctx: MwaGuardContext) => Error)) => void>,
   setExplicitDisconnect: (active: boolean) => void,
   txGuardOpts?: MwaTxGuardOptions
 ): void {
-  const registerAbort = (abort: (err: Error) => void) => {
+  const registerAbort = (
+    abort: (errOrFactory: Error | ((ctx: MwaGuardContext) => Error)) => void
+  ) => {
     inFlightAborts.add(abort);
     return () => {
       inFlightAborts.delete(abort);
     };
   };
+  const canRelaunch = () => adapter.connected;
 
   const origSignTransaction = adapter.signTransaction.bind(adapter);
   adapter.signTransaction = (<T extends Transaction | VersionedTransaction>(tx: T) =>
     runWithMwaTxGuard(() => origSignTransaction(tx), {
       registerAbort,
+      canRelaunch,
       opts: txGuardOpts,
     })) as typeof adapter.signTransaction;
 
@@ -1066,6 +1257,7 @@ function hardenMwaAdapter(
   adapter.signAllTransactions = (<T extends Transaction | VersionedTransaction>(txs: T[]) =>
     runWithMwaTxGuard(() => origSignAllTransactions(txs), {
       registerAbort,
+      canRelaunch,
       opts: txGuardOpts,
     })) as typeof adapter.signAllTransactions;
 
@@ -1079,6 +1271,7 @@ function hardenMwaAdapter(
       async () => normalizeMwaSignature(await origSendTransaction(tx, connection, options)),
       {
         registerAbort,
+        canRelaunch,
         opts: txGuardOpts,
       }
     )) as typeof adapter.sendTransaction;
@@ -1107,20 +1300,27 @@ export function createAndroidWallets(
     syncStoredMwaWalletSelection(chain);
   }
 
-  const inFlightAborts = new Set<(err: Error) => void>();
+  const inFlightAborts = new Set<
+    (errOrFactory: Error | ((ctx: MwaGuardContext) => Error)) => void
+  >();
   let explicitDisconnectInProgress = false;
   let adapterRef: SolanaMobileWalletAdapter | null = null;
 
   const authorizationResultCache = createResilientMwaAuthorizationCache(chain, {
     onClear: () => {
       if (explicitDisconnectInProgress || inFlightAborts.size === 0) return;
-      const err = new Error(
-        "Wallet authorization request declined or expired (ERROR_AUTHORIZATION_FAILED)"
-      );
+      const errFactory = (ctx: MwaGuardContext) =>
+        ctx.didLeavePage
+          ? new MwaReauthClearedError(
+              `MWA reauthorization failed and cleared session cache after ${ctx.elapsedMs}ms (didHidePage=${ctx.didHidePage}) (ERROR_REAUTH_CLEARED)`
+            )
+          : new MwaWalletNotLaunchedError(
+              `MWA authorization cache cleared before wallet opened (elapsedMs=${ctx.elapsedMs}) (ERROR_WALLET_NOT_LAUNCHED)`
+            );
       const pending = Array.from(inFlightAborts);
       inFlightAborts.clear();
       for (const abort of pending) {
-        abort(err);
+        abort(errFactory);
       }
       queueMicrotask(() => {
         if (adapterRef && !adapterRef.connected) {
@@ -1132,7 +1332,7 @@ export function createAndroidWallets(
 
   const adapter = new SolanaMobileWalletAdapter({
     addressSelector: createDefaultAddressSelector(),
-    appIdentity: { ...VERITAS_MWA_IDENTITY },
+    appIdentity: resolveMwaIdentity(),
     authorizationResultCache,
     chain,
     onWalletNotFound: createDefaultWalletNotFoundHandler(),
@@ -1149,9 +1349,8 @@ export function createAndroidWallets(
 
   if (userAgent === undefined) {
     adapter.on("connect", () => {
-      if (didUnblockPromptInSession || adapter.publicKey) {
+      if (didUnblockPromptInSession) {
         loopbackSessionConfirmed = true;
-        writePersistedLoopbackConfirmed(true);
       }
     });
   }

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useConnection, useAnchorWallet, useWallet } from "@solana/wallet-adapter-react";
+import { SolanaMobileWalletAdapterWalletName } from "@solana-mobile/wallet-adapter-mobile";
 import { PublicKey } from "@solana/web3.js";
 import {
   COLLATERAL_SYMBOL,
@@ -27,9 +28,13 @@ import {
   type MarketView,
   type UserPosition,
 } from "@/lib/markets";
-import { logTxErrorOnce, parseTxError, isSubmissionRejection } from "@/lib/errors";
+import {
+  formatSigningErrorDetail,
+  logTxErrorOnce,
+  isSubmissionRejection,
+} from "@/lib/errors";
 import { type StraddlingReports, findStraddlingReports, resolveMarketWithChainlink } from "@/lib/resolve";
-import type { SendWalletLike } from "@/lib/send";
+import { prefetchLatestBlockhash, type SendWalletLike } from "@/lib/send";
 import { useProgram } from "@/hooks/use-program";
 import { useNow } from "@/hooks/use-now";
 import { useRefresh, useSettings, useToasts } from "./providers";
@@ -465,7 +470,8 @@ function ResolveButton({ market, disabled }: { market: MarketView; disabled: boo
   const program = useProgram();
   const { connection } = useConnection();
   const anchorWallet = useAnchorWallet();
-  const { publicKey: realPublicKey, sendTransaction } = useWallet();
+  const { publicKey: realPublicKey, wallet, sendTransaction } = useWallet();
+  const isMwaWallet = wallet?.adapter?.name === SolanaMobileWalletAdapterWalletName;
   const hasSendTx = typeof sendTransaction === "function";
   const txWallet: SendWalletLike | null = anchorWallet
     ? {
@@ -537,6 +543,7 @@ function ResolveButton({ market, disabled }: { market: MarketView; disabled: boo
     let retryToastId: number | null = null;
     try {
       const sig = await resolveMarketWithChainlink(connection, txWallet, program, market, reports, {
+        preferFastSign: isMwaWallet,
         onBlockhashRetry: ({ reasonKey }) => {
           if (retryToastId != null) dismiss?.(retryToastId);
           retryToastId = push("info", label, reasonKey, undefined, {
@@ -552,6 +559,9 @@ function ResolveButton({ market, disabled }: { market: MarketView; disabled: boo
       const link = sig ? explorerTx(sig, settings.cluster) : null;
       push("ok", label, link ? t("tx.view") : t("tx.confirmed"), link ?? undefined, toastMeta);
       bump();
+      if (isMwaWallet) {
+        void prefetchLatestBlockhash(connection, { force: true });
+      }
     } catch (err) {
       if (retryToastId != null) {
         dismiss?.(retryToastId);
@@ -562,7 +572,7 @@ function ResolveButton({ market, disabled }: { market: MarketView; disabled: boo
       push(
         rejected ? "err" : "info",
         rejected ? t("tx.failed", { label }) : label,
-        parseTxError(err),
+        formatSigningErrorDetail(err, t),
         undefined,
         toastMeta
       );

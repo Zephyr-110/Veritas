@@ -3,6 +3,8 @@
 import { useParams, usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useConnection, useWallet } from "@solana/wallet-adapter-react";
+import { SolanaMobileWalletAdapterWalletName } from "@solana-mobile/wallet-adapter-mobile";
 import { ExternalLink, Layers } from "lucide-react";
 import { useMarket } from "@/hooks/use-market";
 import { useNow } from "@/hooks/use-now";
@@ -39,6 +41,7 @@ import {
 import { resolveBackTarget, type BackTarget } from "@/lib/nav-history";
 import { isQuoteStale } from "@/lib/chainlink";
 import { currentMarketFeeBps, pmAmmAccrue } from "@/lib/quote";
+import { prefetchLatestBlockhash } from "@/lib/send";
 import { chartPair } from "@/lib/chart";
 import type { Side } from "@/lib/types";
 import { AssetBadge } from "@/components/asset-badge";
@@ -719,6 +722,9 @@ export function MobileMarketDetailPage() {
     reloadPosition,
     reload,
   } = useMarket(address);
+  const { connection } = useConnection();
+  const { publicKey: realPublicKey, wallet: realWallet } = useWallet();
+  const isMwaWallet = realWallet?.adapter?.name === SolanaMobileWalletAdapterWalletName;
   const { effectivePublicKey, isSandbox } = useGuestSession();
   const now = useNow(1000);
   const { quotes, ready } = useFeeds();
@@ -728,6 +734,11 @@ export function MobileMarketDetailPage() {
   const [detailTab, setDetailTab] = useState<DetailTab>("overview");
   const [sheet, setSheet] = useState<ActiveSheet>(null);
   const deepLinkHandled = useRef("");
+
+  useEffect(() => {
+    if (!sheet || !isMwaWallet || !realPublicKey) return;
+    void prefetchLatestBlockhash(connection);
+  }, [connection, isMwaWallet, realPublicKey, sheet]);
   const { toasts = [] } = useToasts();
   const seenOkToastIdsRef = useRef<Set<number> | null>(null);
 

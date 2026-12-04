@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
+import { SolanaMobileWalletAdapterWalletName } from "@solana-mobile/wallet-adapter-mobile";
 import { PublicKey } from "@solana/web3.js";
 import { ChevronDown } from "lucide-react";
 import {
@@ -28,6 +29,7 @@ import { findMarketPdas } from "@/lib/pdas";
 import { ataOf, fetchMintMeta, unpackAmount } from "@/lib/tokens";
 import { ixCreateMarket } from "@/lib/instructions";
 import { parseTxError } from "@/lib/errors";
+import { prefetchLatestBlockhash } from "@/lib/send";
 import { useFeeds } from "@/hooks/use-feeds";
 import { useNow } from "@/hooks/use-now";
 import { useProgram } from "@/hooks/use-program";
@@ -105,8 +107,14 @@ export function MobileCreatePage() {
   const router = useRouter();
   const program = useProgram();
   const { connection } = useConnection();
-  const { publicKey } = useWallet();
+  const { publicKey, wallet } = useWallet();
+  const isMwaWallet = wallet?.adapter?.name === SolanaMobileWalletAdapterWalletName;
   const { isSandbox, txPending, locked } = useGuestSession();
+
+  useEffect(() => {
+    if (!isMwaWallet || !publicKey) return;
+    void prefetchLatestBlockhash(connection);
+  }, [connection, isMwaWallet, publicKey]);
   const { settings } = useSettings();
   const { nonce } = useRefresh();
   const { busy, run } = useTx();

@@ -9,6 +9,8 @@ import type { Adapter } from "@solana/wallet-adapter-base";
 import {
   MWA_AUTH_CACHE_KEY,
   MWA_LOOPBACK_CONFIRMED_KEY,
+  MwaReauthClearedError,
+  MwaWalletNotLaunchedError,
   VERITAS_MWA_IDENTITY,
   WALLET_NAME_STORAGE_KEY,
   autoConnectMobileWallet,
@@ -25,8 +27,10 @@ import {
   normalizeCachedMwaAuthorization,
   normalizeMwaSignature,
   probeAndroidLoopbackPermission,
+  resolveMwaIdentity,
   runWithMwaTxGuard,
   syncStoredMwaWalletSelection,
+  type MwaGuardContext,
 } from "./mwa";
 
 const ANDROID_CHROME_UA =
@@ -55,7 +59,7 @@ async function waitFor<T>(fn: () => T | null | undefined, timeoutMs = 2000): Pro
 function cleanupMwaModals() {
   document
     .querySelectorAll(
-      "mobile-wallet-adapter-loopback-permission-modal, mobile-wallet-adapter-local-connection-modal, mobile-wallet-adapter-loopback-blocked-modal, mobile-wallet-adapter-loading-spinner, mobile-wallet-adapter-error-modal, [data-testid='mwa-user-activation-modal']"
+      "mobile-wallet-adapter-loopback-permission-modal, mobile-wallet-adapter-local-connection-modal, mobile-wallet-adapter-loopback-blocked-modal, mobile-wallet-adapter-loading-spinner, mobile-wallet-adapter-error-modal, [data-testid='mwa-user-activation-modal'], [data-testid='mwa-relaunch-modal']"
     )
     .forEach((el) => el.remove());
   window.localStorage.removeItem(MWA_AUTH_CACHE_KEY);
@@ -664,9 +668,10 @@ describe("Android Mobile Wallet Adapter (MWA) helpers", () => {
     }
   });
 
-  it("persists loopback confirmation across simulated page reloads while still honoring browser-level denial", async () => {
+  it("never lets persisted loopback flags or cached MWA authorization override real browser prompt/denied state across reloads", async () => {
     const origPermissions = navigator.permissions;
     let realState: PermissionState = "prompt";
+    const kp = Keypair.generate();
 
     Object.defineProperty(navigator, "permissions", {
       writable: true,
@@ -682,24 +687,34 @@ describe("Android Mobile Wallet Adapter (MWA) helpers", () => {
       },
     });
 
-    // Pretend a prior session already confirmed loopback access before page refresh
+    // Even if a legacy persisted flag AND a valid cached MWA auth exist, real browser "prompt" must NOT be overridden
     window.localStorage.setItem(MWA_LOOPBACK_CONFIRMED_KEY, "1");
+    window.localStorage.setItem(
+      MWA_AUTH_CACHE_KEY,
+      JSON.stringify({
+        auth_token: "tok-cached-1",
+        accounts: [{ address: kp.publicKey.toBase58(), publicKey: Array.from(kp.publicKey.toBytes()) }],
+        capabilities: { features: ["solana:signTransactions"], supports_sign_and_send_transactions: true },
+      })
+    );
+
     const restore = installAndroidLoopbackFetchCompat(ANDROID_CHROME_UA);
     expect(restore).not.toBeNull();
+    // Stale persisted flag from older builds is cleaned up immediately
+    expect(window.localStorage.getItem(MWA_LOOPBACK_CONFIRMED_KEY)).toBeNull();
+    expect(syncStoredMwaWalletSelection("solana:devnet")).toBe(true);
 
     try {
-      const status = await navigator.permissions.query({
+      const promptStatus = await navigator.permissions.query({
         name: "loopback-network" as PermissionName,
       });
-      expect(status.state).toBe("granted");
+      expect(promptStatus.state).toBe("prompt");
 
-      // Browser denial clears persisted flag and returns "denied"
       realState = "denied";
       const deniedStatus = await navigator.permissions.query({
         name: "loopback-network" as PermissionName,
       });
       expect(deniedStatus.state).toBe("denied");
-      expect(window.localStorage.getItem(MWA_LOOPBACK_CONFIRMED_KEY)).toBeNull();
     } finally {
       restore?.();
       Object.defineProperty(navigator, "permissions", {
@@ -708,6 +723,14 @@ describe("Android Mobile Wallet Adapter (MWA) helpers", () => {
         value: origPermissions,
       });
     }
+  });
+
+  it("resolveMwaIdentity uses the active HTTPS origin while preserving the MWA relative icon", () => {
+    expect(resolveMwaIdentity()).toEqual({
+      name: "Veritas",
+      uri: "https://veritas.zephyr110.com",
+      icon: "/favicon.svg",
+    });
   });
 
   it("autoConnectMobileWallet keeps desktop & explicit user select immediate, retries mobile WebView bridges, and never throws to wipe walletName", async () => {
@@ -760,20 +783,23 @@ describe("Android Mobile Wallet Adapter (MWA) helpers", () => {
     expect(webviewAdapter.connected).toBe(true);
   });
 
-  it("runWithMwaTxGuard breaks upstream reauthorization-clear infinite hangs and removes orphaned MWA spinners", async () => {
-    const aborts = new Set<(err: Error) => void>();
+  it("runWithMwaTxGuard breaks upstream reauthorization-clear infinite hangs and distinguishes never-launched vs reauth-cleared without falsely blaming user rejection", async () => {
+    const aborts = new Set<(errOrFactory: Error | ((ctx: MwaGuardContext) => Error)) => void>();
     const cache = createResilientMwaAuthorizationCache("solana:devnet", {
       onClear: () => {
-        const err = new Error("Wallet authorization request declined or expired (ERROR_AUTHORIZATION_FAILED)");
-        aborts.forEach((fn) => fn(err));
+        const factory = (ctx: MwaGuardContext) =>
+          ctx.didLeavePage
+            ? new MwaReauthClearedError("MWA reauth failed (ERROR_REAUTH_CLEARED)")
+            : new MwaWalletNotLaunchedError("Wallet never opened (ERROR_WALLET_NOT_LAUNCHED)");
+        aborts.forEach((fn) => fn(factory));
       },
     });
 
     const spinner = document.createElement("mobile-wallet-adapter-loading-spinner");
     document.body.appendChild(spinner);
 
-    // Simulate wallet-standard-mobile@0.7.1:1552 hanging forever after #performReauthorization calls cache.clear()
-    const guarded = runWithMwaTxGuard(
+    // Case 1: Cache clears when page never left -> MwaWalletNotLaunchedError (never walletAuthRejected!)
+    const unlaunched = runWithMwaTxGuard(
       () =>
         new Promise<string>(() => {
           void cache.clear();
@@ -783,26 +809,64 @@ describe("Android Mobile Wallet Adapter (MWA) helpers", () => {
           aborts.add(abort);
           return () => aborts.delete(abort);
         },
-        ensureActivation: () => Promise.resolve(),
+        canRelaunch: () => false,
         opts: { signTimeoutMs: 5000, launchCheckMs: 5000, returnGraceMs: 5000 },
       }
     );
 
-    await expect(guarded).rejects.toThrow("ERROR_AUTHORIZATION_FAILED");
+    await expect(unlaunched).rejects.toBeInstanceOf(MwaWalletNotLaunchedError);
     expect(document.querySelector("mobile-wallet-adapter-loading-spinner")).toBeNull();
+
+    // Case 2: Page left to wallet (blur) then reauth cleared -> MwaReauthClearedError (never walletAuthRejected!)
+    const reauthCleared = runWithMwaTxGuard(() => new Promise<string>(() => {}), {
+      registerAbort: (abort) => {
+        aborts.add(abort);
+        return () => aborts.delete(abort);
+      },
+      canRelaunch: () => false,
+      opts: { signTimeoutMs: 5000, launchCheckMs: 5000, returnGraceMs: 5000 },
+    });
+    window.dispatchEvent(new Event("blur"));
+    void cache.clear();
+    await expect(reauthCleared).rejects.toBeInstanceOf(MwaReauthClearedError);
   });
 
-  it("runWithMwaTxGuard rejects on launch timeout and visibility-return stall instead of hanging forever", async () => {
-    // 1. Launch watchdog fires when the wallet never opens (!didLeavePage)
-    await expect(
-      runWithMwaTxGuard(() => new Promise<string>(() => {}), {
+  it("runWithMwaTxGuard offers a fresh-gesture relaunch prompt when wallet never opened and succeeds on tap, or rejects cleanly as not-launched on cancel", async () => {
+    // 1. Launch timeout with !didLeavePage -> opens relaunch modal -> tapping Open wallet retries and resolves
+    let attempt = 0;
+    const retryPromise = runWithMwaTxGuard(
+      () => {
+        attempt += 1;
+        if (attempt === 1) return new Promise<string>(() => {});
+        return Promise.resolve("signed-after-relaunch");
+      },
+      {
         registerAbort: () => () => {},
-        ensureActivation: () => Promise.resolve(),
-        opts: { launchCheckMs: 60, signTimeoutMs: 5000, returnGraceMs: 5000 },
-      })
-    ).rejects.toThrow("ERROR_SESSION_TIMEOUT");
+        canRelaunch: () => true,
+        opts: { launchCheckMs: 40, signTimeoutMs: 5000, returnGraceMs: 5000 },
+      }
+    );
 
-    // 2. Visibility-return grace fires after user switches back from wallet with no response
+    const confirmBtn = await waitFor(() =>
+      document.querySelector<HTMLButtonElement>("[data-testid='mwa-relaunch-confirm']")
+    );
+    confirmBtn.click();
+    await expect(retryPromise).resolves.toBe("signed-after-relaunch");
+    expect(attempt).toBe(2);
+
+    // 2. Cancelling the relaunch modal rejects with MwaWalletNotLaunchedError (NOT walletAuthRejected)
+    const cancelPromise = runWithMwaTxGuard(() => new Promise<string>(() => {}), {
+      registerAbort: () => () => {},
+      canRelaunch: () => true,
+      opts: { launchCheckMs: 40, signTimeoutMs: 5000, returnGraceMs: 5000 },
+    });
+    const cancelBtn = await waitFor(() =>
+      document.querySelector<HTMLButtonElement>("[data-testid='mwa-relaunch-cancel']")
+    );
+    cancelBtn.click();
+    await expect(cancelPromise).rejects.toBeInstanceOf(MwaWalletNotLaunchedError);
+
+    // 3. Visibility-return grace fires after user switches back from wallet with no response
     const returnPromise = runWithMwaTxGuard(() => new Promise<string>(() => {}), {
       registerAbort: () => () => {},
       opts: { launchCheckMs: 5000, signTimeoutMs: 5000, returnGraceMs: 50 },

@@ -1,6 +1,7 @@
 "use client";
 
 import { useAnchorWallet, useConnection, useWallet } from "@solana/wallet-adapter-react";
+import { SolanaMobileWalletAdapterWalletName } from "@solana-mobile/wallet-adapter-mobile";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Check, ChevronDown, Droplets, ExternalLink, Link2, Menu, RefreshCw, X } from "lucide-react";
@@ -31,9 +32,9 @@ import {
 import { explorerAccount, explorerTx, formatFixed, shorten } from "@/lib/format";
 import { deserializeMarket, type MarketsPageResponse } from "@/lib/market-dto";
 import type { MarketView } from "@/lib/markets";
-import { logTxErrorOnce, parseTxError } from "@/lib/errors";
+import { formatSigningErrorDetail, logTxErrorOnce } from "@/lib/errors";
 import { markUserWalletSelect } from "@/lib/mwa";
-import { sendIxs, mustWallet, type SendWalletLike } from "@/lib/send";
+import { sendIxs, mustWallet, prefetchLatestBlockhash, type SendWalletLike } from "@/lib/send";
 import type { ClusterName } from "@/lib/types";
 import { useI18n, useLocale, useT } from "@/i18n/provider";
 import { tPair, type Vars } from "@/i18n/store";
@@ -544,7 +545,7 @@ export function StateBlock({
 export function useTx() {
   const { connection } = useConnection();
   const anchorWallet = useAnchorWallet();
-  const { publicKey: walletPublicKey, sendTransaction } = useWallet();
+  const { publicKey: walletPublicKey, wallet, sendTransaction } = useWallet();
   const { push, dismiss } = useToasts();
   const { bump } = useRefresh();
   const { settings } = useSettings();
@@ -560,6 +561,7 @@ export function useTx() {
     let retryToastId: number | null = null;
     try {
       const hasSendTx = typeof sendTransaction === "function";
+      const isMwaWallet = wallet?.adapter?.name === SolanaMobileWalletAdapterWalletName;
       const txWallet: SendWalletLike | null = anchorWallet
         ? {
             publicKey: anchorWallet.publicKey,
@@ -576,6 +578,7 @@ export function useTx() {
       const w = mustWallet(txWallet);
       const ixs = await build();
       const sig = await sendIxs(connection, w, ixs, [], {
+        preferFastSign: isMwaWallet,
         onBlockhashRetry: ({ reasonKey }) => {
           if (retryToastId != null) dismiss(retryToastId);
           retryToastId = push("info", label, reasonKey, undefined, {
@@ -591,6 +594,9 @@ export function useTx() {
       const link = explorerTx(sig, settings.cluster);
       push("ok", label, link ? t("tx.view") : t("tx.confirmed"), link ?? undefined, opts);
       bump();
+      if (isMwaWallet) {
+        void prefetchLatestBlockhash(connection, { force: true });
+      }
       return sig;
     } catch (err) {
       if (retryToastId != null) {
@@ -598,7 +604,7 @@ export function useTx() {
         retryToastId = null;
       }
       logTxErrorOnce(opts?.action ?? label, err);
-      push("err", t("tx.failed", { label }), parseTxError(err), undefined, opts);
+      push("err", t("tx.failed", { label }), formatSigningErrorDetail(err, t), undefined, opts);
       return null;
     } finally {
       setBusy(false);

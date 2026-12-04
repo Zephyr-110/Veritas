@@ -120,6 +120,12 @@ export function parseTxError(err: unknown): string {
   if (/Blockhash not found|TransactionExpiredBlockheightExceededError|block height exceeded/i.test(text)) {
     return "errors.blockhash";
   }
+  if (/ERROR_WALLET_NOT_LAUNCHED|MwaWalletNotLaunchedError/i.test(text)) {
+    return "errors.walletNotLaunched";
+  }
+  if (/ERROR_REAUTH_CLEARED|MwaReauthClearedError/i.test(text)) {
+    return "errors.walletReauthFailed";
+  }
   if (/Wallet connection cancelled|Connection cancelled|ERROR_ASSOCIATION_CANCELLED/i.test(text)) {
     return "errors.walletCancelled";
   }
@@ -232,6 +238,69 @@ export function logTxErrorOnce(context: string, err: unknown): void {
     return;
   }
   logTxError(context, err);
+}
+
+const WALLET_SIGNING_ERROR_KEYS = new Set([
+  "errors.walletSign",
+  "errors.walletNotLaunched",
+  "errors.walletReauthFailed",
+  "errors.walletAuthRejected",
+  "errors.walletSessionClosed",
+  "errors.walletSessionTimeout",
+  "errors.walletLoopbackBlocked",
+  "errors.walletNotFound",
+  "errors.walletUnsupported",
+  "errors.walletCancelled",
+  "errors.rejected",
+]);
+
+export function isWalletSigningFailure(err: unknown): boolean {
+  const key = parseTxError(err);
+  if (WALLET_SIGNING_ERROR_KEYS.has(key)) return true;
+  if (err && typeof err === "object") {
+    const name = (err as { name?: unknown }).name;
+    if (
+      typeof name === "string" &&
+      /WalletSignTransaction|WalletSendTransaction|SolanaMobileWalletAdapter|Mwa/i.test(name)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function formatRawSigningError(err: unknown): string {
+  const summary = describeRawTxError(err);
+  const head = summary.message ? `${summary.name}: ${summary.message}` : summary.name;
+  let full = head;
+  if (summary.cause) {
+    const causePart = summary.cause.message
+      ? `${summary.cause.name}: ${summary.cause.message}`
+      : summary.cause.name;
+    if (causePart && !head.includes(summary.cause.message || causePart)) {
+      full = `${head} (cause: ${causePart})`;
+    }
+  }
+  const normalized = full.replace(/\s+/g, " ").trim();
+  return normalized.length > 260 ? `${normalized.slice(0, 257)}...` : normalized;
+}
+
+/**
+ * Formats a toast detail string for transaction failures.
+ * For wallet/signing failures, always appends raw error diagnostics (`name`, `message`, `cause`)
+ * alongside the localized message so mobile/MWA issues are never masked behind generic copy.
+ */
+export function formatSigningErrorDetail(
+  err: unknown,
+  translate: (key: string) => string = t
+): string {
+  const key = parseTxError(err);
+  if (!isWalletSigningFailure(err)) {
+    return key;
+  }
+  const localized = hasKey(key) ? translate(key) : translate("errors.txFailed");
+  const raw = formatRawSigningError(err);
+  return raw ? `${localized} [${raw}]` : localized;
 }
 
 export function localizeError(raw: string | null | undefined): string {

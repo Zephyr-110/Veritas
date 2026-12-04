@@ -2,7 +2,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { Connection, Keypair, PublicKey, SystemProgram } from "@solana/web3.js";
 import { sendSandboxIxs, type SandboxTxStage } from "./sandbox-send";
-import { sendIxs } from "./send";
+import { sendIxs, prefetchLatestBlockhash, clearBlockhashCache } from "./send";
 import { ConfirmedTransactionError } from "./errors";
 
 function makeDummyIx(pk: PublicKey) {
@@ -598,5 +598,105 @@ describe("sendSandboxIxs", () => {
       sendIxs(connection, wallet, [makeDummyIx(kp.publicKey)], [], { rpcTimeoutMs: 40 })
     ).rejects.toThrow("errors.rpc");
     expect(wallet.signTransaction).not.toHaveBeenCalled();
+  });
+
+  it("MWA fast path (preferFastSign) reuses a prefetched blockhash with zero pre-sign RPCs and skips advisory simulation", async () => {
+    clearBlockhashCache();
+    const kp = Keypair.generate();
+    const callOrder: string[] = [];
+    const getLatestBlockhash = vi.fn().mockImplementation(async () => {
+      callOrder.push("bh");
+      return {
+        blockhash: "11111111111111111111111111111119",
+        lastValidBlockHeight: 777,
+      };
+    });
+    const simulateTransaction = vi.fn().mockImplementation(async () => {
+      callOrder.push("sim");
+      return { value: { err: null, logs: [] } };
+    });
+    const connection = {
+      rpcEndpoint: "https://mwa-fast-prefetch.test",
+      getLatestBlockhash,
+      simulateTransaction,
+      sendRawTransaction: vi.fn().mockResolvedValue("sig-mwa-fast-1"),
+      confirmTransaction: vi.fn().mockResolvedValue({ value: { err: null } }),
+    } as unknown as Connection;
+
+    // 1. Warm prefetch while user opens drawer / types amount
+    await prefetchLatestBlockhash(connection);
+    expect(getLatestBlockhash).toHaveBeenCalledTimes(1);
+    callOrder.length = 0;
+
+    // 2. On tap, preferFastSign calls wallet.signTransaction immediately with 0 pre-sign RPCs
+    const wallet = {
+      publicKey: kp.publicKey,
+      signTransaction: vi.fn().mockImplementation(async (tx) => {
+        callOrder.push(`sign:${tx.recentBlockhash}`);
+        tx.sign(kp);
+        return tx;
+      }),
+    };
+    const sig = await sendIxs(connection, wallet, [makeDummyIx(kp.publicKey)], [], {
+      preferFastSign: true,
+    });
+    expect(sig).toBe("sig-mwa-fast-1");
+    expect(callOrder).toEqual(["sign:11111111111111111111111111111119"]);
+    expect(getLatestBlockhash).toHaveBeenCalledTimes(1);
+    expect(simulateTransaction).not.toHaveBeenCalled();
+    clearBlockhashCache();
+  });
+
+  it("MWA fast path (preferFastSign) cold cache runs at most 1 pre-sign getLatestBlockhash and invalidates on blockhash retry", async () => {
+    clearBlockhashCache();
+    const kp = Keypair.generate();
+    const getLatestBlockhash = vi
+      .fn()
+      .mockResolvedValueOnce({
+        blockhash: "1111111111111111111111111111111A",
+        lastValidBlockHeight: 100,
+      })
+      .mockResolvedValueOnce({
+        blockhash: "1111111111111111111111111111111B",
+        lastValidBlockHeight: 200,
+      });
+    const simulateTransaction = vi.fn();
+    const sendRawTransaction = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Blockhash not found"))
+      .mockResolvedValueOnce("sig-mwa-fast-retry-ok");
+    const connection = {
+      rpcEndpoint: "https://mwa-fast-cold.test",
+      getLatestBlockhash,
+      simulateTransaction,
+      sendRawTransaction,
+      confirmTransaction: vi.fn().mockResolvedValue({ value: { err: null } }),
+    } as unknown as Connection;
+
+    const signedHashes: Array<string | undefined> = [];
+    const wallet = {
+      publicKey: kp.publicKey,
+      signTransaction: vi.fn().mockImplementation(async (tx) => {
+        signedHashes.push(tx.recentBlockhash);
+        tx.sign(kp);
+        return tx;
+      }),
+    };
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const sig = await sendIxs(connection, wallet, [makeDummyIx(kp.publicKey)], [], {
+        preferFastSign: true,
+      });
+      expect(sig).toBe("sig-mwa-fast-retry-ok");
+      expect(getLatestBlockhash).toHaveBeenCalledTimes(2);
+      expect(simulateTransaction).not.toHaveBeenCalled();
+      expect(signedHashes).toEqual([
+        "1111111111111111111111111111111A",
+        "1111111111111111111111111111111B",
+      ]);
+    } finally {
+      errSpy.mockRestore();
+      clearBlockhashCache();
+    }
   });
 });

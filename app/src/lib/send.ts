@@ -9,6 +9,93 @@ import {
 import type { AnchorWalletLike } from "./program";
 
 export const DEFAULT_PRE_SIGN_RPC_TIMEOUT_MS = 15_000;
+export const PREFETCHED_BLOCKHASH_MAX_AGE_MS = 25_000;
+
+type CachedBlockhashEntry = {
+  blockhash: string;
+  lastValidBlockHeight: number;
+  fetchedAt: number;
+};
+
+const prefetchedBlockhashByEndpoint = new Map<string, CachedBlockhashEntry>();
+const inFlightBlockhashByEndpoint = new Map<string, Promise<CachedBlockhashEntry | null>>();
+
+function endpointKey(connection: Connection | null | undefined): string {
+  return connection?.rpcEndpoint || "__default__";
+}
+
+export function getCachedBlockhash(
+  connection: Connection | null | undefined,
+  maxAgeMs = PREFETCHED_BLOCKHASH_MAX_AGE_MS
+): { blockhash: string; lastValidBlockHeight: number } | null {
+  if (!connection) return null;
+  const entry = prefetchedBlockhashByEndpoint.get(endpointKey(connection));
+  if (!entry) return null;
+  if (Date.now() - entry.fetchedAt > maxAgeMs) {
+    prefetchedBlockhashByEndpoint.delete(endpointKey(connection));
+    return null;
+  }
+  return {
+    blockhash: entry.blockhash,
+    lastValidBlockHeight: entry.lastValidBlockHeight,
+  };
+}
+
+export function invalidateCachedBlockhash(connection: Connection | null | undefined): void {
+  if (!connection) return;
+  prefetchedBlockhashByEndpoint.delete(endpointKey(connection));
+}
+
+export function clearBlockhashCache(): void {
+  prefetchedBlockhashByEndpoint.clear();
+  inFlightBlockhashByEndpoint.clear();
+}
+
+/**
+ * Opportunistically prefetches a fresh confirmed blockhash while the user opens a trade/LP
+ * drawer or edits inputs, so mobile MWA signing can invoke `signTransaction` immediately
+ * inside the user tap gesture without burning seconds on serial pre-sign RPC round-trips.
+ */
+export function prefetchLatestBlockhash(
+  connection: Connection | null | undefined,
+  opts?: { force?: boolean; maxAgeMs?: number; rpcTimeoutMs?: number }
+): Promise<{ blockhash: string; lastValidBlockHeight: number } | null> {
+  if (!connection || typeof connection.getLatestBlockhash !== "function") {
+    return Promise.resolve(null);
+  }
+  const key = endpointKey(connection);
+  const maxAgeMs = opts?.maxAgeMs ?? PREFETCHED_BLOCKHASH_MAX_AGE_MS;
+  if (!opts?.force) {
+    const fresh = getCachedBlockhash(connection, maxAgeMs);
+    if (fresh) return Promise.resolve(fresh);
+  }
+  const existing = inFlightBlockhashByEndpoint.get(key);
+  if (existing) return existing;
+
+  const timeoutMs = opts?.rpcTimeoutMs ?? DEFAULT_PRE_SIGN_RPC_TIMEOUT_MS;
+  const req = withRpcTimeout(
+    connection.getLatestBlockhash("confirmed"),
+    timeoutMs,
+    "getLatestBlockhash"
+  )
+    .then((res) => {
+      const entry: CachedBlockhashEntry = {
+        blockhash: res.blockhash,
+        lastValidBlockHeight: res.lastValidBlockHeight,
+        fetchedAt: Date.now(),
+      };
+      prefetchedBlockhashByEndpoint.set(key, entry);
+      return entry;
+    })
+    .catch(() => null)
+    .finally(() => {
+      if (inFlightBlockhashByEndpoint.get(key) === req) {
+        inFlightBlockhashByEndpoint.delete(key);
+      }
+    });
+  inFlightBlockhashByEndpoint.set(key, req);
+  return req;
+}
 
 export type SendWalletLike = {
   publicKey: PublicKey;
@@ -25,6 +112,12 @@ export type SendIxsOptions = {
   maxBlockhashRetries?: number;
   pollIntervalMs?: number;
   rpcTimeoutMs?: number;
+  /**
+   * Mobile Wallet Adapter (MWA) fast path: reuse a recently prefetched blockhash (or at most
+   * one RPC call) and skip advisory pre-sign simulation so the wallet intent launches while
+   * Chrome's transient user activation is still fresh. RPC preflight still runs on broadcast.
+   */
+  preferFastSign?: boolean;
   onBlockhashRetry?: (info: { attempt: number; reasonKey: "errors.blockhashRetrying" }) => void;
 };
 
@@ -259,12 +352,34 @@ export async function sendIxs(
   const rpcTimeoutMs = opts?.rpcTimeoutMs ?? DEFAULT_PRE_SIGN_RPC_TIMEOUT_MS;
   const sendRpcTimeoutMs = Math.max(rpcTimeoutMs, 20_000);
 
+  const preferFastSign = Boolean(opts?.preferFastSign);
+
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     const timings: Record<string, number> = { attempt };
     const tStart = Date.now();
 
     let latest: { blockhash: string; lastValidBlockHeight: number };
-    if (typeof connection.simulateTransaction === "function") {
+    if (preferFastSign) {
+      const cached = attempt === 0 ? getCachedBlockhash(connection) : null;
+      if (cached) {
+        latest = cached;
+        timings.signBlockhashMs = 0;
+        timings.prefetchedBlockhash = 1;
+      } else {
+        const tSignBh = Date.now();
+        latest = await withRpcTimeout(
+          connection.getLatestBlockhash("confirmed"),
+          rpcTimeoutMs,
+          "getLatestBlockhash"
+        );
+        prefetchedBlockhashByEndpoint.set(endpointKey(connection), {
+          blockhash: latest.blockhash,
+          lastValidBlockHeight: latest.lastValidBlockHeight,
+          fetchedAt: Date.now(),
+        });
+        timings.signBlockhashMs = Date.now() - tSignBh;
+      }
+    } else if (typeof connection.simulateTransaction === "function") {
       const tSimBh = Date.now();
       const simLatest = await withRpcTimeout(
         connection.getLatestBlockhash("confirmed"),
@@ -340,6 +455,7 @@ export async function sendIxs(
         timings.sendMs = Date.now() - tSend;
         timings.totalMs = Date.now() - tStart;
         if (isBlockhashExpiredError(err) && attempt < maxRetries) {
+          invalidateCachedBlockhash(connection);
           logTxError(`wallet.sendTransaction.blockhashRetry(${JSON.stringify(timings)})`, err);
           opts?.onBlockhashRetry?.({
             attempt: attempt + 1,
@@ -365,6 +481,7 @@ export async function sendIxs(
         timings.sendMs = Date.now() - tSend;
         timings.totalMs = Date.now() - tStart;
         if (isBlockhashExpiredError(err) && attempt < maxRetries) {
+          invalidateCachedBlockhash(connection);
           logTxError(`sendRawTransaction.blockhashRetry(${JSON.stringify(timings)})`, err);
           opts?.onBlockhashRetry?.({
             attempt: attempt + 1,
@@ -407,6 +524,7 @@ export async function sendIxs(
         throw failedErr;
       }
       if (outcome === "expired_unlanded" && attempt < maxRetries) {
+        invalidateCachedBlockhash(connection);
         logTxError(`confirmTransaction.blockhashRetry(${JSON.stringify(timings)})`, confirmErr);
         opts?.onBlockhashRetry?.({
           attempt: attempt + 1,

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   describeRawTxError,
+  formatSigningErrorDetail,
   isBlockhashExpiredError,
   logTxError,
   logTxErrorOnce,
@@ -223,6 +224,33 @@ describe("errors", () => {
 
       // Classification remains untouched
       expect(parseTxError(rawErr)).toBe("errors.walletSign");
+    });
+
+    it("surfaces raw name, message, and cause in toast detail for signing failures while keeping non-signing keys intact", () => {
+      setLocale("zh");
+      const notLaunched = Object.assign(
+        new Error("Mobile wallet app did not open (ERROR_WALLET_NOT_LAUNCHED)"),
+        {
+          name: "MwaWalletNotLaunchedError",
+          cause: new Error("Found no installed wallet"),
+        }
+      );
+      expect(parseTxError(notLaunched)).toBe("errors.walletNotLaunched");
+      const zhDetail = formatSigningErrorDetail(notLaunched);
+      expect(zhDetail).toContain("未能拉起手机钱包应用");
+      expect(zhDetail).not.toContain("已在钱包中拒绝");
+      expect(zhDetail).toContain("MwaWalletNotLaunchedError");
+      expect(zhDetail).toContain("Found no installed wallet");
+
+      const reauthCleared = Object.assign(
+        new Error("MWA reauthorization failed (ERROR_REAUTH_CLEARED)"),
+        { name: "MwaReauthClearedError" }
+      );
+      expect(parseTxError(reauthCleared)).toBe("errors.walletReauthFailed");
+      expect(formatSigningErrorDetail(reauthCleared)).toContain("MwaReauthClearedError");
+
+      // Non-signing RPC errors keep returning the translation key untouched
+      expect(formatSigningErrorDetail(new Error("429 rate limit"))).toBe("errors.rpcRate");
     });
   });
 });

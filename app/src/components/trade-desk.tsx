@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { useWallet } from "@solana/wallet-adapter-react";
+import { useConnection, useWallet } from "@solana/wallet-adapter-react";
+import { SolanaMobileWalletAdapterWalletName } from "@solana-mobile/wallet-adapter-mobile";
 import { Eye, EyeOff } from "lucide-react";
 import { COLLATERAL_SYMBOL, DEFAULT_SLIPPAGE_BPS } from "@/lib/constants";
 import { formatCents, formatFixed, fromUi, toUi } from "@/lib/format";
@@ -17,6 +18,7 @@ import {
   quoteSwapDetail,
 } from "@/lib/quote";
 import { ixExitToCollateral, ixSwap, ixUserBetOn } from "@/lib/instructions";
+import { prefetchLatestBlockhash } from "@/lib/send";
 import { marketPhase, type MarketView, type UserPosition } from "@/lib/markets";
 import { useProgram } from "@/hooks/use-program";
 import { useNow } from "@/hooks/use-now";
@@ -60,7 +62,9 @@ export function TradeDesk({
   frameless?: boolean;
 }) {
   const program = useProgram();
-  const { publicKey: realPublicKey } = useWallet();
+  const { connection } = useConnection();
+  const { publicKey: realPublicKey, wallet: realWallet } = useWallet();
+  const isMwaWallet = realWallet?.adapter?.name === SolanaMobileWalletAdapterWalletName;
   const { isSandbox, effectivePublicKey, enterSandbox, refillSandbox, refillNotice, locked, lastError } =
     useGuestSession();
   const { busy, run } = useTx();
@@ -92,6 +96,11 @@ export function TradeDesk({
   const [side, setSide] = useState<Side>(initialSide ?? "yes");
   const [amount, setAmount] = useState("2");
   const [slippage, setSlippage] = useState(DEFAULT_SLIPPAGE_BPS);
+
+  useEffect(() => {
+    if (!isMwaWallet || !realPublicKey || !phase.live) return;
+    void prefetchLatestBlockhash(connection);
+  }, [connection, isMwaWallet, phase.live, realPublicKey, tab, side, amount]);
 
   useEffect(() => {
     if (initialSide) {

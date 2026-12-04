@@ -548,7 +548,9 @@ function ToastViewport({
             {item.detail && !item.href ? (
               <div
                 className={
-                  item.kind === "err" ? "mt-1 text-xs text-[var(--no)]/90" : "mt-1 text-xs text-mute"
+                  item.kind === "err"
+                    ? "mt-1 break-words text-xs text-[var(--no)]/90"
+                    : "mt-1 break-words text-xs text-mute"
                 }
               >
                 {item.detail}

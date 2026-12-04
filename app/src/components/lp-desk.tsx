@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { useWallet } from "@solana/wallet-adapter-react";
+import { useConnection, useWallet } from "@solana/wallet-adapter-react";
+import { SolanaMobileWalletAdapterWalletName } from "@solana-mobile/wallet-adapter-mobile";
 import { COLLATERAL_SYMBOL } from "@/lib/constants";
 import { formatFixed, fromUi, toUi } from "@/lib/format";
 import { combinedFeePct, currentMarketFeeBps, pmAmmAccrue, quoteAddLiquidity, quoteWithdrawLiquidity } from "@/lib/quote";
 import { ixAddLiquidity, ixGetLiquidity } from "@/lib/instructions";
+import { prefetchLatestBlockhash } from "@/lib/send";
 import { accruedPendingOf, isFinalizedStatus, marketPhase, type MarketView, type UserPosition } from "@/lib/markets";
 import { useProgram } from "@/hooks/use-program";
 import { useNow } from "@/hooks/use-now";
@@ -34,7 +36,9 @@ export function LpDesk({
   frameless?: boolean;
 }) {
   const program = useProgram();
-  const { publicKey } = useWallet();
+  const { connection } = useConnection();
+  const { publicKey, wallet } = useWallet();
+  const isMwaWallet = wallet?.adapter?.name === SolanaMobileWalletAdapterWalletName;
   const { isSandbox, locked } = useGuestSession();
   const { busy, run } = useTx();
   const { settings } = useSettings();
@@ -63,6 +67,11 @@ export function LpDesk({
   const [tab, setTab] = useState<"add" | "withdraw">("add");
   const activeTab = onlyWithdraw ? "withdraw" : tab;
   const [amount, setAmount] = useState("2");
+
+  useEffect(() => {
+    if (!isMwaWallet || !publicKey) return;
+    void prefetchLatestBlockhash(connection);
+  }, [activeTab, amount, connection, isMwaWallet, publicKey]);
   const [withdrawn, setWithdrawn] = useState(false);
   const [withdrawLock, setWithdrawLock] = useState<{ prevShares: bigint; timedOut: boolean } | null>(null);
   const marketAddr = market.address.toBase58();
