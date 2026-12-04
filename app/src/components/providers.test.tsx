@@ -18,6 +18,7 @@ const navMock = vi.hoisted(() => ({
   connectionConfigs: [] as unknown[],
   connection: {
     rpcEndpoint: "https://api.devnet.solana.com",
+    sendRawTransaction: vi.fn(),
     getSignatureStatuses: vi.fn(),
     getBlockHeight: vi.fn(),
   },
@@ -97,6 +98,7 @@ afterEach(() => {
   navMock.lastOnError = null;
   navMock.connectionRenders = 0;
   navMock.connectionConfigs = [];
+  navMock.connection.sendRawTransaction.mockReset();
   navMock.connection.getSignatureStatuses.mockReset();
   navMock.connection.getBlockHeight.mockReset();
   navMock.walletState.publicKey = null;
@@ -659,7 +661,7 @@ describe("ToastViewport and desktop wallet isolation", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("普通错误");
   });
 
-  it("handles Phantom deeplink connect, signAndSendTransaction confirm, expiry/failure, and user rejection callbacks cleanly", async () => {
+  it("handles Phantom deeplink connect, signTransaction broadcast+confirm, broadcast/expiry failures, -32601 stop-loss, and user rejection callbacks cleanly", async () => {
     const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const origUa = Object.getOwnPropertyDescriptor(window.navigator, "userAgent");
     const origFetch = window.fetch;
@@ -740,12 +742,14 @@ describe("ToastViewport and desktop wallet isolation", () => {
       expect(diagPosts.every((b) => !b.includes("tok-sess-1"))).toBe(true);
       unmount1();
 
-      // 2. signAndSendTransaction success callback -> polls confirmation, shows ok toast with Explorer link, dispatches create redirect, logs sign_ok via=deeplink
+      // 2. signTransaction success callback -> decrypts { transaction }, broadcasts via sendRawTransaction, polls confirmation, shows ok toast with Explorer link, dispatches create redirect, logs sign_ok via=deeplink
       diagPosts.length = 0;
       const fakeSig = bs58.encode(nacl.randomBytes(64));
+      const signedWireBytes = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8]);
+      const signedTxBase58 = bs58.encode(signedWireBytes);
       savePendingPhantomAction({
         version: 1,
-        kind: "signAndSendTransaction",
+        kind: "signTransaction",
         id: "s1",
         cluster: "devnet",
         createdAt: Date.now(),
@@ -757,12 +761,13 @@ describe("ToastViewport and desktop wallet isolation", () => {
         lastValidBlockHeight: 500,
         walletPublicKey: walletKp.publicKey.toBase58(),
       });
+      navMock.connection.sendRawTransaction.mockResolvedValue(fakeSig);
       navMock.connection.getSignatureStatuses.mockResolvedValue({
         value: [{ err: null, confirmationStatus: "confirmed" }],
       });
       navMock.connection.getBlockHeight.mockResolvedValue(450);
 
-      const encSign = encryptFromPhantom({ signature: fakeSig }, phantomKp.secretKey, dappKp.publicKey);
+      const encSign = encryptFromPhantom({ transaction: signedTxBase58 }, phantomKp.secretKey, dappKp.publicKey);
       window.history.replaceState(
         null,
         "",
@@ -783,6 +788,17 @@ describe("ToastViewport and desktop wallet isolation", () => {
 
       expect(window.location.search).toBe("");
       await waitFor(() => expect(screen.getByRole("link", { name: "查看交易" })).toBeInTheDocument());
+      expect(navMock.connection.sendRawTransaction).toHaveBeenCalledTimes(1);
+      expect(Array.from(navMock.connection.sendRawTransaction.mock.calls[0][0] as Uint8Array)).toEqual(
+        Array.from(signedWireBytes)
+      );
+      expect(navMock.connection.sendRawTransaction.mock.calls[0][1]).toEqual({
+        skipPreflight: false,
+        preflightCommitment: "confirmed",
+      });
+      expect(navMock.connection.getSignatureStatuses).toHaveBeenCalledWith([fakeSig], {
+        searchTransactionHistory: true,
+      });
       expect(screen.getByRole("link", { name: "查看交易" })).toHaveAttribute(
         "href",
         expect.stringContaining(fakeSig)
@@ -792,11 +808,12 @@ describe("ToastViewport and desktop wallet isolation", () => {
       window.removeEventListener("veritas:phantom-tx-confirmed", onConfirmed);
       unmount2();
 
-      // 3. signAndSendTransaction user rejection (errorCode=4001) -> cleans URL, shows error toast, logs sign_err via=deeplink, never fakes success
+      // 3. signTransaction user rejection (errorCode=4001) -> cleans URL, does not broadcast, shows error toast, logs sign_err via=deeplink, never fakes success
       diagPosts.length = 0;
+      navMock.connection.sendRawTransaction.mockReset();
       savePendingPhantomAction({
         version: 1,
-        kind: "signAndSendTransaction",
+        kind: "signTransaction",
         id: "s2",
         cluster: "devnet",
         createdAt: Date.now(),
@@ -825,14 +842,106 @@ describe("ToastViewport and desktop wallet isolation", () => {
       expect(rejectAlert).toHaveTextContent("买入 YES失败");
       expect(rejectAlert).toHaveTextContent("已在钱包中拒绝签名");
       expect(rejectAlert).toHaveTextContent("PhantomDeeplinkError(code=4001)");
+      expect(navMock.connection.sendRawTransaction).not.toHaveBeenCalled();
       expect(diagPosts.some((b) => b.includes("sign_err") && b.includes("via=deeplink"))).toBe(true);
       unmount3();
 
-      // 4. signAndSendTransaction expired blockhash -> shows retryable blockhash failure, logs sign_err via=deeplink
+      // 4. signTransaction rejected with -32601 -> faithfully logs sign_err with via=deeplink and -32601 without auto-retrying another method
       diagPosts.length = 0;
+      navMock.connection.sendRawTransaction.mockReset();
+      const navigatedOnStopLoss: string[] = [];
+      setPhantomDeeplinkNavigator((u) => navigatedOnStopLoss.push(u));
       savePendingPhantomAction({
         version: 1,
-        kind: "signAndSendTransaction",
+        kind: "signTransaction",
+        id: "s2b",
+        cluster: "devnet",
+        createdAt: Date.now(),
+        returnUrl: "http://localhost:3000/markets/MKT1",
+        label: "买入 YES",
+        action: "bet",
+        marketAddress: "MKT1",
+        blockhash: "11111111111111111111111111111111",
+        lastValidBlockHeight: 500,
+        walletPublicKey: walletKp.publicKey.toBase58(),
+      });
+      window.history.replaceState(
+        null,
+        "",
+        "/markets/MKT1?errorCode=-32601&errorMessage=This+method+is+not+supported"
+      );
+
+      const { unmount: unmount3b } = render(
+        <Providers initialIsMobile={true}>
+          <div>Sign Unsupported CB</div>
+        </Providers>
+      );
+
+      expect(window.location.search).toBe("");
+      const unsupportedAlert = await screen.findByRole("alert");
+      expect(unsupportedAlert).toHaveTextContent("买入 YES失败");
+      expect(unsupportedAlert).toHaveTextContent("PhantomDeeplinkError(code=-32601)");
+      expect(unsupportedAlert).toHaveTextContent("This method is not supported");
+      expect(navMock.connection.sendRawTransaction).not.toHaveBeenCalled();
+      expect(navigatedOnStopLoss).toEqual([]);
+      expect(
+        diagPosts.some(
+          (b) =>
+            b.includes("sign_err") &&
+            b.includes("via=deeplink") &&
+            b.includes("code=-32601") &&
+            b.includes("This method is not supported")
+        )
+      ).toBe(true);
+      setPhantomDeeplinkNavigator(null);
+      unmount3b();
+
+      // 5. signTransaction RPC broadcast failure (e.g. Blockhash not found) -> reports failure, never fakes success, logs sign_err via=deeplink
+      diagPosts.length = 0;
+      navMock.connection.sendRawTransaction.mockReset().mockRejectedValue(new Error("Blockhash not found"));
+      savePendingPhantomAction({
+        version: 1,
+        kind: "signTransaction",
+        id: "s2c",
+        cluster: "devnet",
+        createdAt: Date.now(),
+        returnUrl: "http://localhost:3000/markets/MKT1",
+        label: "买入 NO",
+        action: "bet",
+        marketAddress: "MKT1",
+        blockhash: "11111111111111111111111111111111",
+        lastValidBlockHeight: 500,
+        walletPublicKey: walletKp.publicKey.toBase58(),
+      });
+      const encBroadcastFail = encryptFromPhantom(
+        { transaction: signedTxBase58 },
+        phantomKp.secretKey,
+        dappKp.publicKey
+      );
+      window.history.replaceState(
+        null,
+        "",
+        `/markets/MKT1?nonce=${encodeURIComponent(encBroadcastFail.nonce)}&data=${encodeURIComponent(encBroadcastFail.data)}`
+      );
+
+      const { unmount: unmount3c } = render(
+        <Providers initialIsMobile={true}>
+          <div>Broadcast Fail CB</div>
+        </Providers>
+      );
+
+      const broadcastErrAlert = await screen.findByRole("alert");
+      expect(broadcastErrAlert).toHaveTextContent("买入 NO失败");
+      expect(broadcastErrAlert).toHaveTextContent("区块哈希已过期");
+      expect(diagPosts.some((b) => b.includes("sign_err") && b.includes("via=deeplink"))).toBe(true);
+      unmount3c();
+
+      // 6. signTransaction confirmation expired blockhash -> shows retryable blockhash failure, logs sign_err via=deeplink
+      diagPosts.length = 0;
+      navMock.connection.sendRawTransaction.mockReset().mockResolvedValue(fakeSig);
+      savePendingPhantomAction({
+        version: 1,
+        kind: "signTransaction",
         id: "s3",
         cluster: "devnet",
         createdAt: Date.now(),
@@ -846,7 +955,7 @@ describe("ToastViewport and desktop wallet isolation", () => {
       });
       navMock.connection.getSignatureStatuses.mockResolvedValue({ value: [null] });
       navMock.connection.getBlockHeight.mockResolvedValue(505);
-      const encExpired = encryptFromPhantom({ signature: fakeSig }, phantomKp.secretKey, dappKp.publicKey);
+      const encExpired = encryptFromPhantom({ transaction: signedTxBase58 }, phantomKp.secretKey, dappKp.publicKey);
       window.history.replaceState(
         null,
         "",

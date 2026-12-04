@@ -43,6 +43,7 @@ export const PHANTOM_CALLBACK_PARAM_KEYS = [
 ] as const;
 
 export const PHANTOM_CONFIRM_MAX_WAIT_MS = 60_000;
+export const PHANTOM_SEND_RPC_TIMEOUT_MS = 20_000;
 
 export type PhantomDeeplinkCluster = "devnet" | "testnet" | "mainnet-beta";
 
@@ -71,7 +72,7 @@ export type PhantomDeeplinkPendingAction =
     }
   | {
       version: 1;
-      kind: "signAndSendTransaction";
+      kind: "signTransaction";
       id: string;
       cluster: PhantomDeeplinkCluster;
       createdAt: number;
@@ -521,7 +522,7 @@ export function buildPhantomConnectUrl(params: {
   return `${PHANTOM_UL_V1_BASE}connect?${sp.toString()}`;
 }
 
-export function buildPhantomSignAndSendTransactionUrl(params: {
+export function buildPhantomSignTransactionUrl(params: {
   dappEncryptionPublicKey: string;
   redirectLink: string;
   session: string;
@@ -548,7 +549,7 @@ export function buildPhantomSignAndSendTransactionUrl(params: {
     redirect_link: params.redirectLink,
     payload: encrypted.payload,
   });
-  return `${PHANTOM_UL_V1_BASE}signAndSendTransaction?${sp.toString()}`;
+  return `${PHANTOM_UL_V1_BASE}signTransaction?${sp.toString()}`;
 }
 
 export function buildPhantomDisconnectUrl(params: {
@@ -604,26 +605,64 @@ export function parsePhantomConnectCallback(
   };
 }
 
-export function parsePhantomSignAndSendCallback(
+export function parsePhantomSignTransactionCallback(
   params: { nonce: string; data: string },
   phantomEncryptionPublicKeyBase58: string,
   dappSecretKeyBase58: string
-): { signature: string } {
+): { transaction: string; rawTransaction: Uint8Array } {
   const sharedSecret = derivePhantomSharedSecret(
     phantomEncryptionPublicKeyBase58,
     dappSecretKeyBase58
   );
-  const decoded = decryptPhantomPayload<{ signature?: unknown }>(
+  const decoded = decryptPhantomPayload<{ transaction?: unknown }>(
     params.data,
     params.nonce,
     sharedSecret
   );
-  if (typeof decoded.signature !== "string" || !decoded.signature.trim()) {
-    throw new PhantomDeeplinkError("Missing signature in Phantom transaction response", {
+  if (typeof decoded.transaction !== "string" || !decoded.transaction.trim()) {
+    throw new PhantomDeeplinkError("Missing transaction in Phantom signTransaction response", {
       code: "INVALID_SIGN_RESPONSE",
     });
   }
-  return { signature: decoded.signature.trim() };
+  const trimmed = decoded.transaction.trim();
+  let rawTransaction: Uint8Array;
+  try {
+    rawTransaction = decodeBase58Bytes(trimmed);
+  } catch (err) {
+    throw new PhantomDeeplinkError("Malformed signed transaction in Phantom signTransaction response", {
+      code: "INVALID_SIGN_RESPONSE",
+      cause: err,
+    });
+  }
+  if (rawTransaction.length === 0) {
+    throw new PhantomDeeplinkError("Empty signed transaction in Phantom signTransaction response", {
+      code: "INVALID_SIGN_RESPONSE",
+    });
+  }
+  return { transaction: trimmed, rawTransaction };
+}
+
+export async function broadcastPhantomDeeplinkTransaction(
+  connection: Connection,
+  rawTransaction: Uint8Array,
+  opts?: { rpcTimeoutMs?: number }
+): Promise<string> {
+  if (typeof connection.sendRawTransaction !== "function") {
+    throw new Error("RPC connection cannot broadcast transaction (errors.rpc)");
+  }
+  const timeoutMs = opts?.rpcTimeoutMs ?? PHANTOM_SEND_RPC_TIMEOUT_MS;
+  const signature = await withTimeout(
+    connection.sendRawTransaction(rawTransaction, {
+      skipPreflight: false,
+      preflightCommitment: "confirmed",
+    }),
+    timeoutMs,
+    "sendRawTransaction"
+  );
+  if (typeof signature !== "string" || !signature.trim()) {
+    throw new Error("RPC sendRawTransaction returned an empty signature (errors.rpc)");
+  }
+  return signature.trim();
 }
 
 function generatePendingId(): string {
@@ -747,7 +786,7 @@ export async function sendIxsViaPhantomDeeplink(
     session.phantomEncryptionPublicKey,
     keypair.secretKey
   );
-  const url = buildPhantomSignAndSendTransactionUrl({
+  const url = buildPhantomSignTransactionUrl({
     dappEncryptionPublicKey: keypair.publicKey,
     redirectLink: returnUrl,
     session: session.session,
@@ -757,7 +796,7 @@ export async function sendIxsViaPhantomDeeplink(
 
   savePendingPhantomAction({
     version: 1,
-    kind: "signAndSendTransaction",
+    kind: "signTransaction",
     id: generatePendingId(),
     cluster: phantomClusterForCluster(opts.cluster),
     createdAt: Date.now(),

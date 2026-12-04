@@ -26,10 +26,11 @@ import {
   PHANTOM_UL_V1_BASE,
   PhantomDeeplinkError,
   PhantomDeeplinkWalletAdapter,
+  broadcastPhantomDeeplinkTransaction,
   buildPhantomCallbackError,
   buildPhantomConnectUrl,
   buildPhantomDisconnectUrl,
-  buildPhantomSignAndSendTransactionUrl,
+  buildPhantomSignTransactionUrl,
   clearPhantomDeeplinkStorage,
   confirmPhantomDeeplinkSignature,
   consumePendingPhantomAction,
@@ -39,7 +40,7 @@ import {
   generatePhantomDappKeypair,
   hasStoredPhantomDeeplinkSession,
   parsePhantomConnectCallback,
-  parsePhantomSignAndSendCallback,
+  parsePhantomSignTransactionCallback,
   phantomClusterForCluster,
   readPendingPhantomAction,
   readPhantomDeeplinkKeypair,
@@ -167,7 +168,7 @@ describe("Phantom Universal Links v1 protocol & adapter", () => {
     expect(parsed.searchParams.get("cluster")).toBe("devnet");
   });
 
-  it("performs NaCl box (X25519) key exchange, encrypts/decrypts connect, signAndSendTransaction, and disconnect payloads", () => {
+  it("performs NaCl box (X25519) key exchange, encrypts/decrypts connect, signTransaction, and disconnect payloads", () => {
     const dappKp = generatePhantomDappKeypair();
     const phantomKp = nacl.box.keyPair();
     const phantomPubBase58 = bs58.encode(phantomKp.publicKey);
@@ -206,7 +207,7 @@ describe("Phantom Universal Links v1 protocol & adapter", () => {
       )
     ).toThrow(PhantomDeeplinkError);
 
-    // 2. signAndSendTransaction request -> Phantom decrypts { session, transaction } and recovers exact tx
+    // 2. signTransaction request -> Phantom decrypts { session, transaction } and recovers exact tx
     const sharedSecret = derivePhantomSharedSecret(phantomPubBase58, dappKp.secretKey);
     const dest = Keypair.generate().publicKey;
     const recentBlockhash = Keypair.generate().publicKey.toBase58();
@@ -221,14 +222,14 @@ describe("Phantom Universal Links v1 protocol & adapter", () => {
       })
     );
 
-    const signUrl = buildPhantomSignAndSendTransactionUrl({
+    const signUrl = buildPhantomSignTransactionUrl({
       dappEncryptionPublicKey: dappKp.publicKey,
       redirectLink: "https://veritas.zephyr110.com/markets/abc",
       session: sessionToken,
       transaction: tx,
       sharedSecret,
     });
-    expect(signUrl.startsWith(`${PHANTOM_UL_V1_BASE}signAndSendTransaction?`)).toBe(true);
+    expect(signUrl.startsWith(`${PHANTOM_UL_V1_BASE}signTransaction?`)).toBe(true);
     const signParsed = new URL(signUrl);
     expect(signParsed.searchParams.get("dapp_encryption_public_key")).toBe(dappKp.publicKey);
     expect(signParsed.searchParams.get("redirect_link")).toBe(
@@ -247,19 +248,34 @@ describe("Phantom Universal Links v1 protocol & adapter", () => {
     expect(recoveredTx.recentBlockhash).toBe(recentBlockhash);
     expect(recoveredTx.instructions).toHaveLength(1);
 
-    // 3. signAndSendTransaction response from Phantom -> dApp decrypts { signature }
-    const fakeSig = bs58.encode(nacl.randomBytes(64));
+    // 3. signTransaction response from Phantom -> dApp decrypts { transaction } (signed base58) and decodes raw bytes
+    recoveredTx.sign(walletKp);
+    const signedRaw = recoveredTx.serialize();
+    const signedBase58 = bs58.encode(signedRaw);
     const signResp = encryptAsPhantom(
-      { signature: fakeSig },
+      { transaction: signedBase58 },
       phantomKp.secretKey,
       dappKp.publicKey
     );
-    const parsedSign = parsePhantomSignAndSendCallback(
+    const parsedSign = parsePhantomSignTransactionCallback(
       { nonce: signResp.nonce, data: signResp.data },
       phantomPubBase58,
       dappKp.secretKey
     );
-    expect(parsedSign).toEqual({ signature: fakeSig });
+    expect(parsedSign.transaction).toBe(signedBase58);
+    expect(Array.from(parsedSign.rawTransaction)).toEqual(Array.from(signedRaw));
+    const roundTrippedSigned = Transaction.from(parsedSign.rawTransaction);
+    expect(roundTrippedSigned.verifySignatures()).toBe(true);
+
+    // Missing or malformed transaction field must throw PhantomDeeplinkError
+    const badResp = encryptAsPhantom({ signature: "not-a-tx" }, phantomKp.secretKey, dappKp.publicKey);
+    expect(() =>
+      parsePhantomSignTransactionCallback(
+        { nonce: badResp.nonce, data: badResp.data },
+        phantomPubBase58,
+        dappKp.secretKey
+      )
+    ).toThrow(PhantomDeeplinkError);
 
     // 4. disconnect request -> Phantom decrypts { session }
     const disconnectUrl = buildPhantomDisconnectUrl({
@@ -395,11 +411,12 @@ describe("Phantom Universal Links v1 protocol & adapter", () => {
     expect(connection.getLatestBlockhash).toHaveBeenCalledWith("confirmed");
     expect(res.blockhash).toBe(freshBlockhash);
     expect(res.lastValidBlockHeight).toBe(99_999);
+    expect(res.url.startsWith(`${PHANTOM_UL_V1_BASE}signTransaction?`)).toBe(true);
     expect(navigated).toEqual([res.url]);
 
     const pending = readPendingPhantomAction();
     expect(pending).toMatchObject({
-      kind: "signAndSendTransaction",
+      kind: "signTransaction",
       label: "买入 YES",
       action: "bet",
       marketAddress: "MKT_1",
@@ -419,6 +436,27 @@ describe("Phantom Universal Links v1 protocol & adapter", () => {
     const tx = Transaction.from(bs58.decode(decrypted.transaction));
     expect(tx.recentBlockhash).toBe(freshBlockhash);
     expect(tx.feePayer?.toBase58()).toBe(walletKp.publicKey.toBase58());
+  });
+
+  it("broadcastPhantomDeeplinkTransaction sends signed raw bytes via RPC with preflight and surfaces RPC/blockhash errors cleanly", async () => {
+    const rawBytes = new Uint8Array([1, 2, 3, 4, 5]);
+    const broadcastSig = bs58.encode(nacl.randomBytes(64));
+    const okConn = {
+      sendRawTransaction: vi.fn().mockResolvedValue(broadcastSig),
+    } as unknown as Connection;
+
+    const sig = await broadcastPhantomDeeplinkTransaction(okConn, rawBytes);
+    expect(sig).toBe(broadcastSig);
+    expect(okConn.sendRawTransaction).toHaveBeenCalledWith(rawBytes, {
+      skipPreflight: false,
+      preflightCommitment: "confirmed",
+    });
+
+    const expiredConn = {
+      sendRawTransaction: vi.fn().mockRejectedValue(new Error("Blockhash not found")),
+    } as unknown as Connection;
+    const err = await broadcastPhantomDeeplinkTransaction(expiredConn, rawBytes).catch((e) => e);
+    expect(isBlockhashExpiredError(err)).toBe(true);
   });
 
   it("confirmPhantomDeeplinkSignature handles confirmed, on-chain err, and expired blockhash accurately", async () => {

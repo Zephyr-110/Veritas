@@ -37,6 +37,7 @@ import {
   PHANTOM_DEEPLINK_WALLET_NAME,
   PhantomDeeplinkError,
   PhantomDeeplinkWalletAdapter,
+  broadcastPhantomDeeplinkTransaction,
   buildPhantomCallbackError,
   confirmPhantomDeeplinkSignature,
   consumePendingPhantomAction,
@@ -44,7 +45,7 @@ import {
   hasStoredPhantomDeeplinkSession,
   markSkipNextDeeplinkConnectDiag,
   parsePhantomConnectCallback,
-  parsePhantomSignAndSendCallback,
+  parsePhantomSignTransactionCallback,
   phantomClusterForCluster,
   readPhantomDeeplinkKeypair,
   readPhantomDeeplinkSession,
@@ -532,7 +533,7 @@ function PhantomDeeplinkController() {
     if (cb.kind === "error") {
       const isConnectErr =
         pending?.kind === "connect" ||
-        (pending?.kind !== "signAndSendTransaction" && !hasStoredPhantomDeeplinkSession());
+        (pending?.kind !== "signTransaction" && !hasStoredPhantomDeeplinkSession());
       const err = buildPhantomCallbackError(cb.errorCode, cb.errorMessage, isConnectErr);
       const raw = formatRawSigningError(err);
 
@@ -550,13 +551,13 @@ function PhantomDeeplinkController() {
           setPendingAutoActivate(true);
         }
         const label =
-          pending && pending.kind === "signAndSendTransaction" ? pending.label : curT("errors.wallet");
+          pending && pending.kind === "signTransaction" ? pending.label : curT("errors.wallet");
         const action =
-          pending && pending.kind === "signAndSendTransaction"
+          pending && pending.kind === "signTransaction"
             ? pending.action ?? pending.label
-            : "phantom.deeplink.signAndSendTransaction";
+            : "phantom.deeplink.signTransaction";
         const marketAddress =
-          pending && pending.kind === "signAndSendTransaction" ? pending.marketAddress : undefined;
+          pending && pending.kind === "signTransaction" ? pending.marketAddress : undefined;
         logTxErrorOnce(action, err);
         reportClientDiagOnce(err, {
           event: "sign_err",
@@ -624,20 +625,20 @@ function PhantomDeeplinkController() {
       return;
     }
 
-    // Encrypted method callback (signAndSendTransaction)
+    // Encrypted method callback (signTransaction)
     if (hasStoredPhantomDeeplinkSession()) {
       setPendingAutoActivate(true);
     }
 
-    const signPending = pending && pending.kind === "signAndSendTransaction" ? pending : null;
+    const signPending = pending && pending.kind === "signTransaction" ? pending : null;
     const label = signPending?.label ?? curT("state.confirming");
-    const action = signPending?.action ?? signPending?.label ?? "phantom.deeplink.signAndSendTransaction";
+    const action = signPending?.action ?? signPending?.label ?? "phantom.deeplink.signTransaction";
     const toastMeta = {
       marketAddress: signPending?.marketAddress,
       action: signPending?.action,
     };
 
-    let signature: string;
+    let rawTransaction: Uint8Array;
     try {
       const session = readPhantomDeeplinkSession();
       const keypair = readPhantomDeeplinkKeypair();
@@ -646,12 +647,12 @@ function PhantomDeeplinkController() {
           code: "MISSING_SESSION",
         });
       }
-      const parsed = parsePhantomSignAndSendCallback(
+      const parsed = parsePhantomSignTransactionCallback(
         { nonce: cb.nonce, data: cb.data },
         session.phantomEncryptionPublicKey,
         keypair.secretKey
       );
-      signature = parsed.signature;
+      rawTransaction = parsed.rawTransaction;
     } catch (err) {
       logTxErrorOnce(action, err);
       const raw = formatRawSigningError(err);
@@ -679,12 +680,19 @@ function PhantomDeeplinkController() {
       { ...toastMeta, sticky: true }
     );
 
-    void confirmPhantomDeeplinkSignature(latestRef.current.connection, {
-      signature,
-      blockhash: signPending?.blockhash,
-      lastValidBlockHeight: signPending?.lastValidBlockHeight,
-    }).then(
-      () => {
+    void (async () => {
+      const signature = await broadcastPhantomDeeplinkTransaction(
+        latestRef.current.connection,
+        rawTransaction
+      );
+      await confirmPhantomDeeplinkSignature(latestRef.current.connection, {
+        signature,
+        blockhash: signPending?.blockhash,
+        lastValidBlockHeight: signPending?.lastValidBlockHeight,
+      });
+      return signature;
+    })().then(
+      (signature) => {
         const { settings: s, toastActions: ta, bump: b, t: tr } = latestRef.current;
         const link = explorerTx(signature, s.cluster);
         if (confirmingId != null && ta) {

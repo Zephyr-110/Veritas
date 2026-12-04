@@ -630,9 +630,9 @@ describe("ui primitives", () => {
       verifySignatures: false,
     });
     expect(connectionMock.getLatestBlockhash).toHaveBeenCalledWith("confirmed");
-    expect(navigated[0].startsWith("https://phantom.app/ul/v1/signAndSendTransaction?")).toBe(true);
+    expect(navigated[0].startsWith("https://phantom.app/ul/v1/signTransaction?")).toBe(true);
     expect(readPendingPhantomAction()).toMatchObject({
-      kind: "signAndSendTransaction",
+      kind: "signTransaction",
       label: "买入 YES",
       action: "bet",
       marketAddress: "MKT_DL",
