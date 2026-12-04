@@ -143,6 +143,18 @@ export function MobileCreatePage() {
     setExpiry((prev) => prev ?? defaultExpiry());
   }, []);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPhantomConfirmed = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ redirectPath?: string }>).detail;
+      if (detail?.redirectPath) {
+        router.push(detail.redirectPath);
+      }
+    };
+    window.addEventListener("veritas:phantom-tx-confirmed", onPhantomConfirmed);
+    return () => window.removeEventListener("veritas:phantom-tx-confirmed", onPhantomConfirmed);
+  }, [router]);
+
   const [walletBalance, setWalletBalance] = useState<{ atoms: bigint; decimals: number } | null>(
     null
   );
@@ -318,21 +330,25 @@ export function MobileCreatePage() {
       if (collateralAmount < MIN_CREATE_COLLATERAL) return;
       const marketId = randomMarketId();
       const pdas = findMarketPdas(program.programId, marketId);
-      const sig = await run(t("tx.createMarket"), () =>
-        ixCreateMarket(program, {
-          creator: publicKey,
-          collateralMint,
-          ocr2State: new PublicKey(feed.state),
-          marketId,
-          prediction: encodePrediction(effectiveTitle.trim()),
-          expiry: expiryUnix,
-          collateralAmount,
-          threshold,
-          settleAbove: above,
-          tokenProgram: meta.tokenProgram,
-        })
+      const marketPath = "/markets/" + pdas.market.toBase58();
+      const sig = await run(
+        t("tx.createMarket"),
+        () =>
+          ixCreateMarket(program, {
+            creator: publicKey,
+            collateralMint,
+            ocr2State: new PublicKey(feed.state),
+            marketId,
+            prediction: encodePrediction(effectiveTitle.trim()),
+            expiry: expiryUnix,
+            collateralAmount,
+            threshold,
+            settleAbove: above,
+            tokenProgram: meta.tokenProgram,
+          }),
+        { action: "createMarket", redirectOnConfirmPath: marketPath }
       );
-      if (sig) router.push("/markets/" + pdas.market.toBase58());
+      if (sig) router.push(marketPath);
     } catch (err) {
       push("err", t("create.createFailed"), parseTxError(err));
     }

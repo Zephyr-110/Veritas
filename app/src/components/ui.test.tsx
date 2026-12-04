@@ -2,9 +2,20 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import type { ReactNode } from "react";
 import { act, render, screen, cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { PublicKey, TransactionInstruction } from "@solana/web3.js";
+import bs58 from "bs58";
+import nacl from "tweetnacl";
+import { PublicKey, Transaction, TransactionInstruction } from "@solana/web3.js";
 import { SolanaMobileWalletAdapterWalletName } from "@solana-mobile/wallet-adapter-mobile";
 import { MwaReauthClearedError } from "@/lib/mwa";
+import {
+  PHANTOM_DEEPLINK_WALLET_NAME,
+  clearPhantomDeeplinkStorage,
+  generatePhantomDappKeypair,
+  readPendingPhantomAction,
+  savePhantomDeeplinkKeypair,
+  savePhantomDeeplinkSession,
+  setPhantomDeeplinkNavigator,
+} from "@/lib/phantom-deeplink";
 import { LocaleProvider } from "@/i18n/provider";
 import { setLocale } from "@/i18n/store";
 
@@ -90,6 +101,8 @@ afterEach(() => {
   cleanup();
   setLocale("en");
   localStorage.clear();
+  clearPhantomDeeplinkStorage();
+  setPhantomDeeplinkNavigator(null);
   delete document.documentElement.dataset.theme;
   routeState.pathname = "/markets";
   walletState.publicKey = null;
@@ -502,6 +515,7 @@ describe("ui primitives", () => {
     expect(firstCall[4]?.recovery).toEqual({
       kind: "phantom-mwa-reauth",
       browseUrl: `https://phantom.app/ul/browse/${encodeURIComponent(window.location.href)}?ref=https://veritas.zephyr110.com`,
+      cluster: "devnet",
     });
 
     // 2. MWA + Solflare + MwaReauthClearedError + code=-1 -> NO recovery
@@ -550,5 +564,82 @@ describe("ui primitives", () => {
     await userEvent.click(screen.getByRole("button", { name: "fire-tx" }));
     await waitFor(() => expect(toastMocks.push).toHaveBeenCalledTimes(1));
     expect(toastMocks.push.mock.calls[0][4]?.recovery).toBeUndefined();
+  });
+
+  it("useTx 在 Phantom 深度链接会话激活时现场构建交易、持久化待办并跳转 Phantom，绝不提前假报成功", async () => {
+    const signerPk = new PublicKey(Buffer.alloc(32, 9));
+    const dappKp = generatePhantomDappKeypair();
+    savePhantomDeeplinkKeypair(dappKp);
+    const phantomKp = nacl.box.keyPair();
+    savePhantomDeeplinkSession({
+      version: 1,
+      publicKey: signerPk.toBase58(),
+      session: "sess-tx-1",
+      phantomEncryptionPublicKey: bs58.encode(phantomKp.publicKey),
+      cluster: "devnet",
+      connectedAt: Date.now(),
+    });
+
+    const dummyIx = new TransactionInstruction({
+      programId: new PublicKey("CYVpaizqcMaoqPfBaMABPAH3xpPaC6iCuWiViXjeHuER"),
+      keys: [],
+      data: Buffer.alloc(0),
+    });
+
+    const navigated: string[] = [];
+    setPhantomDeeplinkNavigator((u) => navigated.push(u));
+    // jsdom's realm-split Buffer causes @solana/buffer-layout's instanceof Uint8Array check inside
+    // Transaction.serialize to fail; full unmocked Transaction.serialize round-trip is tested in
+    // phantom-deeplink.test.ts under the node environment.
+    const serializeSpy = vi
+      .spyOn(Transaction.prototype, "serialize")
+      .mockReturnValue(Buffer.from([1, 2, 3, 4]));
+    walletState.publicKey = signerPk;
+    walletState.connected = true;
+    walletState.wallet = { adapter: { name: PHANTOM_DEEPLINK_WALLET_NAME } };
+    connectionMock.getLatestBlockhash.mockClear();
+
+    function DeeplinkTxProbe() {
+      const { run } = useTx();
+      return (
+        <button
+          type="button"
+          onClick={() =>
+            void run("买入 YES", async () => [dummyIx], {
+              marketAddress: "MKT_DL",
+              action: "bet",
+            })
+          }
+        >
+          fire-deeplink-tx
+        </button>
+      );
+    }
+
+    render(
+      <LocaleProvider>
+        <DeeplinkTxProbe />
+      </LocaleProvider>
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "fire-deeplink-tx" }));
+    await waitFor(() => expect(navigated).toHaveLength(1));
+
+    expect(serializeSpy).toHaveBeenCalledWith({
+      requireAllSignatures: false,
+      verifySignatures: false,
+    });
+    expect(connectionMock.getLatestBlockhash).toHaveBeenCalledWith("confirmed");
+    expect(navigated[0].startsWith("https://phantom.app/ul/v1/signAndSendTransaction?")).toBe(true);
+    expect(readPendingPhantomAction()).toMatchObject({
+      kind: "signAndSendTransaction",
+      label: "买入 YES",
+      action: "bet",
+      marketAddress: "MKT_DL",
+      walletPublicKey: signerPk.toBase58(),
+    });
+    // Must never push a premature ok or err toast before Phantom returns
+    expect(toastMocks.push).not.toHaveBeenCalled();
+    serializeSpy.mockRestore();
   });
 });

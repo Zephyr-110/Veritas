@@ -22,6 +22,7 @@ export const VERITAS_MWA_IDENTITY = {
 export const MWA_AUTH_CACHE_KEY = "SolanaMobileWalletAdapterDefaultAuthorizationCache";
 export const MWA_LOOPBACK_CONFIRMED_KEY = "veritas.mwa.loopbackConfirmed.v1";
 export const WALLET_NAME_STORAGE_KEY = "walletName";
+const PHANTOM_DEEPLINK_ADAPTER_NAME = "Phantom (Deeplink)";
 
 export const MWA_SIGN_TIMEOUT_MS = 60_000;
 export const MWA_RETURN_GRACE_MS = 8_000;
@@ -1463,6 +1464,12 @@ export async function autoConnectMobileWallet(
       } catch {
         /* Keep walletName intact on transient silent restore failure */
       }
+      return false;
+    }
+
+    if (adapter.name === PHANTOM_DEEPLINK_ADAPTER_NAME) {
+      // Plain page refresh: keep persisted Phantom deep link session ready for 1-tap local
+      // restore from the mobile wallet list instead of auto-connecting silently.
       return false;
     }
 

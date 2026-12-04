@@ -27,6 +27,7 @@ import {
 import { pickSandboxQuickMarket } from "@/lib/display";
 import { explorerAccount, formatFixed, shorten } from "@/lib/format";
 import { markUserWalletSelect } from "@/lib/mwa";
+import { PHANTOM_DEEPLINK_WALLET_NAME } from "@/lib/phantom-deeplink";
 import { deserializeMarket, type MarketsPageResponse } from "@/lib/market-dto";
 import type { MarketView } from "@/lib/markets";
 import type { ClusterName } from "@/lib/types";
@@ -220,7 +221,13 @@ function MobileWalletSheet() {
                       {w.adapter.icon ? (
                         <img src={w.adapter.icon} alt="" className="h-5 w-5 shrink-0" />
                       ) : null}
-                      <span>{w.adapter.name}</span>
+                      <span>
+                        {w.adapter.name === PHANTOM_DEEPLINK_WALLET_NAME ? (
+                          <StableText k="mwa.phantomDeeplinkWallet" />
+                        ) : (
+                          w.adapter.name
+                        )}
+                      </span>
                     </span>
                     <span className="text-xs text-zinc-400">
                       <StableText k="common.connect" align="end" />

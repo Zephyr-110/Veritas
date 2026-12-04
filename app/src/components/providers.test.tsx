@@ -1,8 +1,11 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import bs58 from "bs58";
+import nacl from "tweetnacl";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import type { ReactNode } from "react";
-import { act, render, screen, cleanup } from "@testing-library/react";
+import { act, render, screen, cleanup, waitFor } from "@testing-library/react";
+import { Keypair } from "@solana/web3.js";
 import { QueryClient } from "@tanstack/react-query";
 import { markTxRefresh } from "@/hooks/use-markets";
 
@@ -13,6 +16,20 @@ const navMock = vi.hoisted(() => ({
   lastOnError: null as ((err: { name?: string; message?: string }) => void) | null,
   connectionRenders: 0,
   connectionConfigs: [] as unknown[],
+  connection: {
+    rpcEndpoint: "https://api.devnet.solana.com",
+    getSignatureStatuses: vi.fn(),
+    getBlockHeight: vi.fn(),
+  },
+  walletState: {
+    publicKey: null as unknown,
+    connected: false,
+    connecting: false,
+    wallet: null as unknown,
+    wallets: [] as Array<{ adapter: { name: string }; readyState: string }>,
+    select: vi.fn(),
+    connect: vi.fn().mockResolvedValue(undefined),
+  },
 }));
 
 vi.mock("next/navigation", () => ({
@@ -45,26 +62,50 @@ vi.mock("@solana/wallet-adapter-react", () => ({
     navMock.lastWallets = wallets;
     navMock.lastAutoConnect = autoConnect ?? null;
     navMock.lastOnError = onError ?? null;
+    navMock.walletState.wallets = (wallets as Array<{ name: string; readyState?: string }>).map(
+      (adapter) => ({ adapter, readyState: adapter.readyState ?? "Loadable" })
+    );
     return <>{children}</>;
   },
-  useConnection: () => ({ connection: { rpcEndpoint: "https://api.devnet.solana.com" } }),
-  useWallet: () => ({ publicKey: null, connected: false }),
+  useConnection: () => ({ connection: navMock.connection }),
+  useWallet: () => navMock.walletState,
 }));
 
 import { STORAGE_KEY } from "@/lib/constants";
 import { setLocale } from "@/i18n/store";
+import {
+  PHANTOM_DEEPLINK_WALLET_NAME,
+  clearPhantomDeeplinkStorage,
+  generatePhantomDappKeypair,
+  readPhantomDeeplinkSession,
+  savePendingPhantomAction,
+  savePhantomDeeplinkKeypair,
+  setPhantomDeeplinkNavigator,
+} from "@/lib/phantom-deeplink";
 const { Providers, LEGACY_DEFAULT_RPC, loadSettings, useRefresh, useToasts, MAX_ERR_TOAST_MS } =
   await import("@/components/providers");
 
 afterEach(() => {
   cleanup();
   setLocale("en");
+  clearPhantomDeeplinkStorage();
+  setPhantomDeeplinkNavigator(null);
+  window.history.replaceState(null, "", "/");
   navMock.pathname = "/markets";
   navMock.lastWallets = [];
   navMock.lastAutoConnect = null;
   navMock.lastOnError = null;
   navMock.connectionRenders = 0;
   navMock.connectionConfigs = [];
+  navMock.connection.getSignatureStatuses.mockReset();
+  navMock.connection.getBlockHeight.mockReset();
+  navMock.walletState.publicKey = null;
+  navMock.walletState.connected = false;
+  navMock.walletState.connecting = false;
+  navMock.walletState.wallet = null;
+  navMock.walletState.wallets = [];
+  navMock.walletState.select.mockReset();
+  navMock.walletState.connect.mockReset().mockResolvedValue(undefined);
   vi.restoreAllMocks();
 });
 
@@ -568,6 +609,8 @@ describe("ToastViewport and desktop wallet isolation", () => {
     const openLink = screen.getByTestId("phantom-open-in-app-link");
     expect(openLink).toHaveTextContent("在 Phantom 中打开本站");
     expect(openLink).toHaveAttribute("href", browseUrl);
+    const deeplinkBtn = screen.getByTestId("phantom-deeplink-connect-btn");
+    expect(deeplinkBtn).toHaveTextContent("改用深度链接连接 Phantom");
     expect(screen.getByTestId("phantom-solflare-hint")).toHaveTextContent(
       "也可改用 Solflare 连接（已实测可正常签名）。"
     );
@@ -575,10 +618,17 @@ describe("ToastViewport and desktop wallet isolation", () => {
       "SolanaMobileWalletAdapterProtocolError(code=-1): authorization request failed"
     );
 
-    // Dismissing via close button removes the guidance card
+    // Clicking "改用深度链接连接 Phantom" initiates deeplink connect redirect with explicit cluster=devnet
+    const navigated: string[] = [];
+    setPhantomDeeplinkNavigator((u) => navigated.push(u));
     await act(async () => {
-      screen.getByRole("button", { name: "关闭" }).click();
+      deeplinkBtn.click();
     });
+    expect(navigated).toHaveLength(1);
+    const connectUrl = new URL(navigated[0]);
+    expect(connectUrl.origin + connectUrl.pathname).toBe("https://phantom.app/ul/v1/connect");
+    expect(connectUrl.searchParams.get("cluster")).toBe("devnet");
+    expect(connectUrl.searchParams.get("app_url")).toBe("https://veritas.zephyr110.com");
     expect(screen.queryByTestId("phantom-mwa-reauth-guidance")).toBeNull();
 
     // Regular error toast remains pure error without Phantom guidance controls
@@ -587,6 +637,224 @@ describe("ToastViewport and desktop wallet isolation", () => {
     });
     expect(screen.queryByTestId("phantom-mwa-reauth-guidance")).toBeNull();
     expect(screen.queryByTestId("phantom-open-in-app-link")).toBeNull();
+    expect(screen.queryByTestId("phantom-deeplink-connect-btn")).toBeNull();
     expect(screen.getByRole("alert")).toHaveTextContent("普通错误");
+  });
+
+  it("handles Phantom deeplink connect, signAndSendTransaction confirm, expiry/failure, and user rejection callbacks cleanly", async () => {
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const origUa = Object.getOwnPropertyDescriptor(window.navigator, "userAgent");
+    const origFetch = window.fetch;
+    const diagPosts: string[] = [];
+    Object.defineProperty(window.navigator, "userAgent", {
+      configurable: true,
+      value:
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+    });
+    Object.defineProperty(window, "fetch", {
+      writable: true,
+      configurable: true,
+      value: vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+        if (url === "/api/client-diag") {
+          diagPosts.push(String(init?.body ?? ""));
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }),
+    });
+
+    const encryptFromPhantom = (
+      payload: Record<string, unknown>,
+      phantomSecret: Uint8Array,
+      dappPubBase58: string
+    ) => {
+      const shared = nacl.box.before(Uint8Array.from(bs58.decode(dappPubBase58)), phantomSecret);
+      const nonce = nacl.randomBytes(nacl.box.nonceLength);
+      const box = nacl.box.after(
+        Uint8Array.from(new TextEncoder().encode(JSON.stringify(payload))),
+        nonce,
+        shared
+      );
+      return { nonce: bs58.encode(nonce), data: bs58.encode(box) };
+    };
+
+    try {
+      window.localStorage.setItem("veritas.locale", "zh");
+      setLocale("zh");
+      const dappKp = generatePhantomDappKeypair();
+      savePhantomDeeplinkKeypair(dappKp);
+      const phantomKp = nacl.box.keyPair();
+      const phantomPubBase58 = bs58.encode(phantomKp.publicKey);
+      const walletKp = Keypair.generate();
+
+      // 1. Connect callback -> decrypts { public_key, session }, strips URL params, activates adapter, logs connect_ok via=deeplink
+      savePendingPhantomAction({
+        version: 1,
+        kind: "connect",
+        id: "c1",
+        cluster: "devnet",
+        createdAt: Date.now(),
+        returnUrl: "http://localhost:3000/markets/MKT1",
+      });
+      const encConnect = encryptFromPhantom(
+        { public_key: walletKp.publicKey.toBase58(), session: "tok-sess-1" },
+        phantomKp.secretKey,
+        dappKp.publicKey
+      );
+      window.history.replaceState(
+        null,
+        "",
+        `/markets/MKT1?side=yes&phantom_encryption_public_key=${encodeURIComponent(phantomPubBase58)}&nonce=${encodeURIComponent(encConnect.nonce)}&data=${encodeURIComponent(encConnect.data)}`
+      );
+
+      const { unmount: unmount1 } = render(
+        <Providers initialIsMobile={true}>
+          <div>Connect CB</div>
+        </Providers>
+      );
+
+      await waitFor(() => expect(readPhantomDeeplinkSession()?.publicKey).toBe(walletKp.publicKey.toBase58()));
+      expect(window.location.search).toBe("?side=yes");
+      await waitFor(() =>
+        expect(navMock.walletState.select).toHaveBeenCalledWith(PHANTOM_DEEPLINK_WALLET_NAME)
+      );
+      expect(screen.getByText("已通过 Phantom 深度链接连接")).toBeInTheDocument();
+      expect(diagPosts.some((b) => b.includes("connect_ok") && b.includes("via=deeplink"))).toBe(true);
+      expect(diagPosts.every((b) => !b.includes("tok-sess-1"))).toBe(true);
+      unmount1();
+
+      // 2. signAndSendTransaction success callback -> polls confirmation, shows ok toast with Explorer link, dispatches create redirect, logs sign_ok via=deeplink
+      diagPosts.length = 0;
+      const fakeSig = bs58.encode(nacl.randomBytes(64));
+      savePendingPhantomAction({
+        version: 1,
+        kind: "signAndSendTransaction",
+        id: "s1",
+        cluster: "devnet",
+        createdAt: Date.now(),
+        returnUrl: "http://localhost:3000/create",
+        label: "创建市场",
+        action: "createMarket",
+        redirectOnConfirmPath: "/markets/NEW_MARKET",
+        blockhash: "11111111111111111111111111111111",
+        lastValidBlockHeight: 500,
+        walletPublicKey: walletKp.publicKey.toBase58(),
+      });
+      navMock.connection.getSignatureStatuses.mockResolvedValue({
+        value: [{ err: null, confirmationStatus: "confirmed" }],
+      });
+      navMock.connection.getBlockHeight.mockResolvedValue(450);
+
+      const encSign = encryptFromPhantom({ signature: fakeSig }, phantomKp.secretKey, dappKp.publicKey);
+      window.history.replaceState(
+        null,
+        "",
+        `/create?nonce=${encodeURIComponent(encSign.nonce)}&data=${encodeURIComponent(encSign.data)}`
+      );
+
+      const confirmedEvents: Array<{ redirectPath?: string; signature?: string }> = [];
+      const onConfirmed = (ev: Event) => {
+        confirmedEvents.push((ev as CustomEvent<{ redirectPath?: string; signature?: string }>).detail);
+      };
+      window.addEventListener("veritas:phantom-tx-confirmed", onConfirmed);
+
+      const { unmount: unmount2 } = render(
+        <Providers initialIsMobile={true}>
+          <div>Sign OK CB</div>
+        </Providers>
+      );
+
+      expect(window.location.search).toBe("");
+      await waitFor(() => expect(screen.getByRole("link", { name: "查看交易" })).toBeInTheDocument());
+      expect(screen.getByRole("link", { name: "查看交易" })).toHaveAttribute(
+        "href",
+        expect.stringContaining(fakeSig)
+      );
+      expect(confirmedEvents).toEqual([{ redirectPath: "/markets/NEW_MARKET", signature: fakeSig }]);
+      expect(diagPosts.some((b) => b.includes("sign_ok") && b.includes("via=deeplink"))).toBe(true);
+      window.removeEventListener("veritas:phantom-tx-confirmed", onConfirmed);
+      unmount2();
+
+      // 3. signAndSendTransaction user rejection (errorCode=4001) -> cleans URL, shows error toast, logs sign_err via=deeplink, never fakes success
+      diagPosts.length = 0;
+      savePendingPhantomAction({
+        version: 1,
+        kind: "signAndSendTransaction",
+        id: "s2",
+        cluster: "devnet",
+        createdAt: Date.now(),
+        returnUrl: "http://localhost:3000/markets/MKT1",
+        label: "买入 YES",
+        action: "bet",
+        marketAddress: "MKT1",
+        blockhash: "11111111111111111111111111111111",
+        lastValidBlockHeight: 500,
+        walletPublicKey: walletKp.publicKey.toBase58(),
+      });
+      window.history.replaceState(
+        null,
+        "",
+        "/markets/MKT1?errorCode=4001&errorMessage=User+rejected+the+request."
+      );
+
+      const { unmount: unmount3 } = render(
+        <Providers initialIsMobile={true}>
+          <div>Sign Reject CB</div>
+        </Providers>
+      );
+
+      expect(window.location.search).toBe("");
+      const rejectAlert = await screen.findByRole("alert");
+      expect(rejectAlert).toHaveTextContent("买入 YES失败");
+      expect(rejectAlert).toHaveTextContent("已在钱包中拒绝签名");
+      expect(rejectAlert).toHaveTextContent("PhantomDeeplinkError(code=4001)");
+      expect(diagPosts.some((b) => b.includes("sign_err") && b.includes("via=deeplink"))).toBe(true);
+      unmount3();
+
+      // 4. signAndSendTransaction expired blockhash -> shows retryable blockhash failure, logs sign_err via=deeplink
+      diagPosts.length = 0;
+      savePendingPhantomAction({
+        version: 1,
+        kind: "signAndSendTransaction",
+        id: "s3",
+        cluster: "devnet",
+        createdAt: Date.now(),
+        returnUrl: "http://localhost:3000/markets/MKT1",
+        label: "卖出 YES",
+        action: "exit",
+        marketAddress: "MKT1",
+        blockhash: "11111111111111111111111111111111",
+        lastValidBlockHeight: 500,
+        walletPublicKey: walletKp.publicKey.toBase58(),
+      });
+      navMock.connection.getSignatureStatuses.mockResolvedValue({ value: [null] });
+      navMock.connection.getBlockHeight.mockResolvedValue(505);
+      const encExpired = encryptFromPhantom({ signature: fakeSig }, phantomKp.secretKey, dappKp.publicKey);
+      window.history.replaceState(
+        null,
+        "",
+        `/markets/MKT1?nonce=${encodeURIComponent(encExpired.nonce)}&data=${encodeURIComponent(encExpired.data)}`
+      );
+
+      const { unmount: unmount4 } = render(
+        <Providers initialIsMobile={true}>
+          <div>Sign Expired CB</div>
+        </Providers>
+      );
+
+      const expAlert = await screen.findByRole("alert");
+      expect(expAlert).toHaveTextContent("卖出 YES失败");
+      expect(expAlert).toHaveTextContent("区块哈希已过期");
+      expect(diagPosts.some((b) => b.includes("sign_err") && b.includes("via=deeplink"))).toBe(true);
+      expect(consoleSpy).toHaveBeenCalled();
+      unmount4();
+    } finally {
+      window.localStorage.removeItem("veritas.locale");
+      if (origUa) Object.defineProperty(window.navigator, "userAgent", origUa);
+      Object.defineProperty(window, "fetch", {
+        writable: true,
+        configurable: true,
+        value: origFetch,
+      });
+    }
   });
 });

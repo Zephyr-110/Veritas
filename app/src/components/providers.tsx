@@ -15,7 +15,7 @@ import {
 } from "react";
 import { usePathname } from "next/navigation";
 import type { Adapter } from "@solana/wallet-adapter-base";
-import { ConnectionProvider, WalletProvider } from "@solana/wallet-adapter-react";
+import { ConnectionProvider, WalletProvider, useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, X } from "lucide-react";
 import { Buffer } from "buffer";
@@ -27,20 +27,47 @@ import {
   STORAGE_KEY,
 } from "@/lib/constants";
 import { recordNavigation } from "@/lib/nav-history";
-import { autoConnectMobileWallet, createAndroidWallets } from "@/lib/mwa";
+import {
+  autoConnectMobileWallet,
+  createAndroidWallets,
+  isAndroidBrowser,
+  markUserWalletSelect,
+} from "@/lib/mwa";
+import {
+  PHANTOM_DEEPLINK_WALLET_NAME,
+  PhantomDeeplinkError,
+  PhantomDeeplinkWalletAdapter,
+  buildPhantomCallbackError,
+  confirmPhantomDeeplinkSignature,
+  consumePendingPhantomAction,
+  extractPhantomCallbackParams,
+  hasStoredPhantomDeeplinkSession,
+  markSkipNextDeeplinkConnectDiag,
+  parsePhantomConnectCallback,
+  parsePhantomSignAndSendCallback,
+  phantomClusterForCluster,
+  readPhantomDeeplinkKeypair,
+  readPhantomDeeplinkSession,
+  savePhantomDeeplinkSession,
+  startPhantomDeeplinkConnect,
+  stripPhantomCallbackParams,
+  subscribePhantomDeeplinkSession,
+} from "@/lib/phantom-deeplink";
+import { explorerTx, shorten } from "@/lib/format";
 import { consumeIntro } from "@/lib/intro";
 import { parsePubkey } from "@/lib/program";
 import { isMarketDetailPathname } from "@/lib/viewport";
 import type { AppSettings, ClusterName, ToastItem, ToastKind, ToastRecovery } from "@/lib/types";
 import { LocaleProvider, useT } from "@/i18n/provider";
-import { reportClientDiagOnce } from "@/lib/client-diag";
+import { reportClientDiag, reportClientDiagOnce } from "@/lib/client-diag";
 import {
   formatRawSigningError,
+  formatSigningErrorDetail,
   formatWalletErrorDetail,
   logTxErrorOnce,
   parseTxError,
 } from "@/lib/errors";
-import { hasKey } from "@/i18n/store";
+import { getLocale, hasKey, t as translateStore, type Vars } from "@/i18n/store";
 import { markTxRefresh } from "@/hooks/use-markets";
 import { GuestSessionProvider } from "./guest-session";
 import { ViewportProvider, useIsMobile } from "./viewport";
@@ -458,6 +485,299 @@ function RefreshProvider({ children }: { children: ReactNode }) {
   return <RefreshContext.Provider value={refreshValue}>{children}</RefreshContext.Provider>;
 }
 
+function PhantomDeeplinkController() {
+  const { connection } = useConnection();
+  const walletCtx = useWallet();
+  const { wallet, wallets = [], connected, connecting, select, connect } = walletCtx;
+  const { settings } = useSettings();
+  const toastActions = useContext(ToastActionsContext);
+  const { bump } = useRefresh();
+
+  const [pendingAutoActivate, setPendingAutoActivate] = useState(false);
+
+  const translateLive = useCallback(
+    (key: string, vars?: Vars) => translateStore(key, vars, getLocale()),
+    []
+  );
+
+  const latestRef = useRef({
+    connection,
+    settings,
+    toastActions,
+    bump,
+    t: translateLive,
+  });
+  latestRef.current = { connection, settings, toastActions, bump, t: translateLive };
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.location?.href) return;
+    const rawHref = window.location.href;
+    const cb = extractPhantomCallbackParams(rawHref);
+    if (!cb) return;
+
+    // Immediately clean all Phantom callback params from URL (both success and error)
+    const cleanedUrl = stripPhantomCallbackParams(rawHref);
+    if (cleanedUrl !== rawHref && typeof window.history?.replaceState === "function") {
+      try {
+        window.history.replaceState(window.history.state, "", cleanedUrl);
+      } catch {
+        /* ignore history replace errors */
+      }
+    }
+
+    const pending = consumePendingPhantomAction();
+    const { settings: curSettings, toastActions: curToast, t: curT } = latestRef.current;
+    const cluster = pending?.cluster ?? phantomClusterForCluster(curSettings.cluster);
+
+    if (cb.kind === "error") {
+      const isConnectErr =
+        pending?.kind === "connect" ||
+        (pending?.kind !== "signAndSendTransaction" && !hasStoredPhantomDeeplinkSession());
+      const err = buildPhantomCallbackError(cb.errorCode, cb.errorMessage, isConnectErr);
+      const raw = formatRawSigningError(err);
+
+      if (isConnectErr) {
+        logTxErrorOnce("phantom.deeplink.connect", err);
+        reportClientDiagOnce(err, {
+          event: "connect_err",
+          action: "phantom.deeplink.connect",
+          classifiedAs: parseTxError(err),
+          detail: raw ? `${raw} | via=deeplink,cluster=${cluster}` : `via=deeplink,cluster=${cluster}`,
+        });
+        curToast?.push("err", curT("errors.wallet"), formatWalletErrorDetail(err, curT));
+      } else {
+        if (hasStoredPhantomDeeplinkSession()) {
+          setPendingAutoActivate(true);
+        }
+        const label =
+          pending && pending.kind === "signAndSendTransaction" ? pending.label : curT("errors.wallet");
+        const action =
+          pending && pending.kind === "signAndSendTransaction"
+            ? pending.action ?? pending.label
+            : "phantom.deeplink.signAndSendTransaction";
+        const marketAddress =
+          pending && pending.kind === "signAndSendTransaction" ? pending.marketAddress : undefined;
+        logTxErrorOnce(action, err);
+        reportClientDiagOnce(err, {
+          event: "sign_err",
+          action,
+          classifiedAs: parseTxError(err),
+          detail: raw ? `${raw} | via=deeplink,cluster=${cluster}` : `via=deeplink,cluster=${cluster}`,
+        });
+        curToast?.push(
+          "err",
+          curT("tx.failed", { label }),
+          formatSigningErrorDetail(err, curT),
+          undefined,
+          { marketAddress, action }
+        );
+      }
+      return;
+    }
+
+    if (cb.kind === "connect") {
+      try {
+        const keypair = readPhantomDeeplinkKeypair();
+        if (!keypair) {
+          throw new PhantomDeeplinkError("Missing local dApp encryption keypair for Phantom deep link", {
+            code: "MISSING_KEYPAIR",
+          });
+        }
+        const parsed = parsePhantomConnectCallback(
+          {
+            phantomEncryptionPublicKey: cb.phantomEncryptionPublicKey,
+            nonce: cb.nonce,
+            data: cb.data,
+          },
+          keypair.secretKey
+        );
+        savePhantomDeeplinkSession({
+          version: 1,
+          publicKey: parsed.publicKey,
+          session: parsed.session,
+          phantomEncryptionPublicKey: cb.phantomEncryptionPublicKey,
+          cluster,
+          connectedAt: Date.now(),
+        });
+        setPendingAutoActivate(true);
+        reportClientDiag({
+          event: "connect_ok",
+          action: "phantom.deeplink.connect",
+          detail: `via=deeplink,cluster=${cluster},restored=0`,
+        });
+        curToast?.push(
+          "ok",
+          curT("mwa.phantomDeeplinkConnected"),
+          shorten(parsed.publicKey, 4, 4)
+        );
+      } catch (err) {
+        logTxErrorOnce("phantom.deeplink.connect", err);
+        const raw = formatRawSigningError(err);
+        reportClientDiagOnce(err, {
+          event: "connect_err",
+          action: "phantom.deeplink.connect",
+          classifiedAs: parseTxError(err),
+          detail: raw ? `${raw} | via=deeplink,cluster=${cluster}` : `via=deeplink,cluster=${cluster}`,
+        });
+        curToast?.push("err", curT("errors.wallet"), formatWalletErrorDetail(err, curT));
+      }
+      return;
+    }
+
+    // Encrypted method callback (signAndSendTransaction)
+    if (hasStoredPhantomDeeplinkSession()) {
+      setPendingAutoActivate(true);
+    }
+
+    const signPending = pending && pending.kind === "signAndSendTransaction" ? pending : null;
+    const label = signPending?.label ?? curT("state.confirming");
+    const action = signPending?.action ?? signPending?.label ?? "phantom.deeplink.signAndSendTransaction";
+    const toastMeta = {
+      marketAddress: signPending?.marketAddress,
+      action: signPending?.action,
+    };
+
+    let signature: string;
+    try {
+      const session = readPhantomDeeplinkSession();
+      const keypair = readPhantomDeeplinkKeypair();
+      if (!session || !keypair) {
+        throw new PhantomDeeplinkError("Missing Phantom deep link session — reconnect and retry", {
+          code: "MISSING_SESSION",
+        });
+      }
+      const parsed = parsePhantomSignAndSendCallback(
+        { nonce: cb.nonce, data: cb.data },
+        session.phantomEncryptionPublicKey,
+        keypair.secretKey
+      );
+      signature = parsed.signature;
+    } catch (err) {
+      logTxErrorOnce(action, err);
+      const raw = formatRawSigningError(err);
+      reportClientDiagOnce(err, {
+        event: "sign_err",
+        action,
+        classifiedAs: parseTxError(err),
+        detail: raw ? `${raw} | via=deeplink,cluster=${cluster}` : `via=deeplink,cluster=${cluster}`,
+      });
+      curToast?.push(
+        "err",
+        curT("tx.failed", { label }),
+        formatSigningErrorDetail(err, curT),
+        undefined,
+        toastMeta
+      );
+      return;
+    }
+
+    const confirmingId = curToast?.push(
+      "info",
+      label,
+      curT("mwa.phantomDeeplinkConfirming"),
+      undefined,
+      { ...toastMeta, sticky: true }
+    );
+
+    void confirmPhantomDeeplinkSignature(latestRef.current.connection, {
+      signature,
+      blockhash: signPending?.blockhash,
+      lastValidBlockHeight: signPending?.lastValidBlockHeight,
+    }).then(
+      () => {
+        const { settings: s, toastActions: ta, bump: b, t: tr } = latestRef.current;
+        const link = explorerTx(signature, s.cluster);
+        if (confirmingId != null && ta) {
+          ta.update(confirmingId, {
+            kind: "ok",
+            title: label,
+            detail: link ? tr("tx.view") : tr("tx.confirmed"),
+            href: link ?? undefined,
+            sticky: false,
+            ...toastMeta,
+          });
+        } else {
+          ta?.push(
+            "ok",
+            label,
+            link ? tr("tx.view") : tr("tx.confirmed"),
+            link ?? undefined,
+            toastMeta
+          );
+        }
+        b();
+        reportClientDiag({
+          event: "sign_ok",
+          action,
+          detail: `via=deeplink,cluster=${cluster}`,
+        });
+        if (signPending?.redirectOnConfirmPath && typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("veritas:phantom-tx-confirmed", {
+              detail: {
+                redirectPath: signPending.redirectOnConfirmPath,
+                signature,
+              },
+            })
+          );
+        }
+      },
+      (confirmErr) => {
+        const { toastActions: ta, t: tr } = latestRef.current;
+        logTxErrorOnce(action, confirmErr);
+        const raw = formatRawSigningError(confirmErr);
+        reportClientDiagOnce(confirmErr, {
+          event: "sign_err",
+          action,
+          classifiedAs: parseTxError(confirmErr),
+          detail: raw ? `${raw} | via=deeplink,cluster=${cluster}` : `via=deeplink,cluster=${cluster}`,
+        });
+        const errTitle = tr("tx.failed", { label });
+        const errDetail = formatSigningErrorDetail(confirmErr, tr);
+        if (confirmingId != null && ta) {
+          ta.update(confirmingId, {
+            kind: "err",
+            title: errTitle,
+            detail: errDetail,
+            href: undefined,
+            sticky: false,
+            ...toastMeta,
+          });
+        } else {
+          ta?.push("err", errTitle, errDetail, undefined, toastMeta);
+        }
+      }
+    );
+    // Intentionally run once on mount to process return-redirect URL params without StrictMode cancellation.
+  }, []);
+
+  useEffect(() => {
+    if (!pendingAutoActivate) return;
+    if (connected && wallet?.adapter?.name === PHANTOM_DEEPLINK_WALLET_NAME) {
+      setPendingAutoActivate(false);
+      return;
+    }
+    const entry = wallets.find((w) => w.adapter.name === PHANTOM_DEEPLINK_WALLET_NAME);
+    if (!entry) return;
+    if (wallet?.adapter?.name === PHANTOM_DEEPLINK_WALLET_NAME) {
+      if (!connecting && typeof connect === "function") {
+        markSkipNextDeeplinkConnectDiag();
+        setPendingAutoActivate(false);
+        void connect().catch(() => {});
+      }
+      return;
+    }
+    if (typeof select === "function") {
+      markSkipNextDeeplinkConnectDiag();
+      markUserWalletSelect();
+      setPendingAutoActivate(false);
+      select(PHANTOM_DEEPLINK_WALLET_NAME);
+    }
+  }, [pendingAutoActivate, wallets, wallet, connected, connecting, select, connect]);
+
+  return null;
+}
+
 function SettingsInner({ children }: { children: ReactNode }) {
   const [settings, setSettingsState] = useState<AppSettings>(fallbackSettings);
   const toastActions = useContext(ToastActionsContext);
@@ -490,10 +810,39 @@ function SettingsInner({ children }: { children: ReactNode }) {
     [settings, setSettings]
   );
 
-  const wallets = useMemo(
+  const mwaWallets = useMemo(
     () => createAndroidWallets(settings.cluster),
     [settings.cluster]
   );
+
+  const [hasDeeplinkSession, setHasDeeplinkSession] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return isAndroidBrowser(window.navigator?.userAgent ?? "") && hasStoredPhantomDeeplinkSession();
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sync = () => {
+      const next =
+        isAndroidBrowser(window.navigator?.userAgent ?? "") && hasStoredPhantomDeeplinkSession();
+      setHasDeeplinkSession((prev) => (prev === next ? prev : next));
+    };
+    sync();
+    return subscribePhantomDeeplinkSession(sync);
+  }, []);
+
+  const deeplinkAdapterRef = useRef<PhantomDeeplinkWalletAdapter | null>(null);
+
+  const wallets = useMemo<Adapter[]>(() => {
+    if (!hasDeeplinkSession) return mwaWallets;
+    if (!deeplinkAdapterRef.current) {
+      deeplinkAdapterRef.current = new PhantomDeeplinkWalletAdapter(settings.cluster);
+    } else {
+      deeplinkAdapterRef.current.setCluster(settings.cluster);
+      deeplinkAdapterRef.current.syncReadyState();
+    }
+    return [...mwaWallets, deeplinkAdapterRef.current];
+  }, [hasDeeplinkSession, mwaWallets, settings.cluster]);
 
   const suppressAutoConnectErrorsRef = useRef(false);
 
@@ -537,6 +886,7 @@ function SettingsInner({ children }: { children: ReactNode }) {
       <ConnectionProvider endpoint={settings.rpcUrl} config={CONNECTION_CONFIG}>
         <WalletProvider wallets={wallets} autoConnect={handleAutoConnect} onError={onWalletError}>
           <GuestSessionProvider>
+            <PhantomDeeplinkController />
             <NavHistoryTracker />
             {children}
           </GuestSessionProvider>
@@ -611,6 +961,19 @@ function ToastViewport({
                 <span>{t("mwa.phantomOpenInApp")}</span>
                 <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden />
               </a>
+              <button
+                type="button"
+                data-testid="phantom-deeplink-connect-btn"
+                onClick={() => {
+                  const targetCluster =
+                    item.recovery?.cluster ?? (DEFAULT_CLUSTER as ClusterName);
+                  dismiss(item.id);
+                  startPhantomDeeplinkConnect({ cluster: targetCluster });
+                }}
+                className="btn-ghost inline-flex h-9 w-full items-center justify-center gap-1.5 px-3 text-xs font-medium"
+              >
+                <span>{t("mwa.phantomDeeplinkConnect")}</span>
+              </button>
               <p
                 data-testid="phantom-solflare-hint"
                 className="text-xs leading-relaxed text-[var(--ink-2)]"

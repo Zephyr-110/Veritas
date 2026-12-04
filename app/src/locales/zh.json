@@ -833,6 +833,10 @@
     "relaunchBody": "浏览器未能自动唤起手机钱包应用，请点击下方按钮重新拉起钱包签名。",
     "relaunchAction": "重新拉起钱包",
     "phantomOpenInApp": "在 Phantom 中打开本站",
+    "phantomDeeplinkConnect": "改用深度链接连接 Phantom",
+    "phantomDeeplinkWallet": "Phantom（深度链接）",
+    "phantomDeeplinkConnected": "已通过 Phantom 深度链接连接",
+    "phantomDeeplinkConfirming": "正在链上确认 Phantom 交易…",
     "phantomTrySolflare": "也可改用 Solflare 连接（已实测可正常签名）。"
   },
   "mobile": {

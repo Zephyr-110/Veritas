@@ -268,7 +268,9 @@ export function isWalletSigningFailure(err: unknown): boolean {
   if (WALLET_SIGNING_ERROR_KEYS.has(key)) return true;
   const chain = extractErrorCauseChain(err);
   return chain.some((node) =>
-    /WalletSignTransaction|WalletSendTransaction|SolanaMobileWalletAdapter|Mwa/i.test(node.name)
+    /WalletSignTransaction|WalletSendTransaction|SolanaMobileWalletAdapter|Mwa|PhantomDeeplink/i.test(
+      node.name
+    )
   );
 }
 

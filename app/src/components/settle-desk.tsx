@@ -28,13 +28,22 @@ import {
   type MarketView,
   type UserPosition,
 } from "@/lib/markets";
+import { reportClientDiagOnce } from "@/lib/client-diag";
 import {
+  formatRawSigningError,
   formatSigningErrorDetail,
   logTxErrorOnce,
   isSubmissionRejection,
+  parseTxError,
 } from "@/lib/errors";
 import { type StraddlingReports, findStraddlingReports, resolveMarketWithChainlink } from "@/lib/resolve";
 import { buildPhantomBrowseUrl, isPhantomMwaReauthRejectedError } from "@/lib/mwa";
+import {
+  PHANTOM_DEEPLINK_WALLET_NAME,
+  PhantomDeeplinkRedirectError,
+  phantomClusterForCluster,
+  sendIxsViaPhantomDeeplink,
+} from "@/lib/phantom-deeplink";
 import { prefetchLatestBlockhash, type SendWalletLike } from "@/lib/send";
 import { useProgram } from "@/hooks/use-program";
 import { useNow } from "@/hooks/use-now";
@@ -473,6 +482,7 @@ function ResolveButton({ market, disabled }: { market: MarketView; disabled: boo
   const anchorWallet = useAnchorWallet();
   const { publicKey: realPublicKey, wallet, sendTransaction } = useWallet();
   const isMwaWallet = wallet?.adapter?.name === SolanaMobileWalletAdapterWalletName;
+  const isPhantomDeeplink = wallet?.adapter?.name === PHANTOM_DEEPLINK_WALLET_NAME;
   const hasSendTx = typeof sendTransaction === "function";
   const txWallet: SendWalletLike | null = anchorWallet
     ? {
@@ -543,6 +553,20 @@ function ResolveButton({ market, disabled }: { market: MarketView; disabled: boo
     setBusy(true);
     let retryToastId: number | null = null;
     try {
+      if (isPhantomDeeplink && realPublicKey) {
+        const ixs = await ixResolveMarket(program, market, realPublicKey, {
+          rawPre: reports.pre.raw,
+          rawPost: reports.post.raw,
+          hasSnapshot: reports.hasSnapshot,
+        });
+        await sendIxsViaPhantomDeeplink(connection, realPublicKey, ixs, {
+          label,
+          action: "resolve",
+          marketAddress: market.address.toBase58(),
+          cluster: settings.cluster,
+        });
+        return;
+      }
       const sig = await resolveMarketWithChainlink(connection, txWallet, program, market, reports, {
         preferFastSign: isMwaWallet,
         onBlockhashRetry: ({ reasonKey }) => {
@@ -568,9 +592,22 @@ function ResolveButton({ market, disabled }: { market: MarketView; disabled: boo
         dismiss?.(retryToastId);
         retryToastId = null;
       }
+      if (err instanceof PhantomDeeplinkRedirectError) {
+        return;
+      }
       logTxErrorOnce("resolve", err);
+      if (isPhantomDeeplink) {
+        const raw = formatRawSigningError(err);
+        const meta = `via=deeplink,cluster=${phantomClusterForCluster(settings.cluster)}`;
+        reportClientDiagOnce(err, {
+          event: "sign_err",
+          action: "resolve",
+          classifiedAs: parseTxError(err),
+          detail: raw ? `${raw} | ${meta}` : meta,
+        });
+      }
       const isPhantomReauth = isMwaWallet && isPhantomMwaReauthRejectedError(err);
-      const rejected = isSubmissionRejection(err) || isPhantomReauth;
+      const rejected = isSubmissionRejection(err) || isPhantomReauth || isPhantomDeeplink;
       push(
         rejected ? "err" : "info",
         rejected ? t("tx.failed", { label }) : label,
@@ -582,6 +619,7 @@ function ResolveButton({ market, disabled }: { market: MarketView; disabled: boo
               recovery: {
                 kind: "phantom-mwa-reauth",
                 browseUrl: buildPhantomBrowseUrl(),
+                cluster: settings.cluster,
               },
             }
           : toastMeta

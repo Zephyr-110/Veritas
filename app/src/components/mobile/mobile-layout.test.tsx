@@ -7,9 +7,11 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PublicKey } from "@solana/web3.js";
 import { LocaleProvider } from "@/i18n/provider";
+import { setLocale } from "@/i18n/store";
 import { ViewportProvider } from "@/components/viewport";
 import { AppShell } from "@/components/app-shell";
 import { openFaucetMenu, openWalletModal } from "@/components/ui";
+import { PHANTOM_DEEPLINK_WALLET_NAME } from "@/lib/phantom-deeplink";
 import { FEEDS } from "@/lib/feeds";
 import { emptyQuotes } from "@/lib/chainlink";
 import { formatFixed } from "@/lib/format";
@@ -292,6 +294,7 @@ function mockMatchMedia(initialMatches: boolean) {
 describe("Independent mobile layout & shell", () => {
   afterEach(() => {
     cleanup();
+    setLocale("en");
     navState.pathname = "/";
     marketState.market = null;
     marketState.position = { ...emptyPosition };
@@ -829,5 +832,37 @@ describe("Independent mobile layout & shell", () => {
     await user.click(screen.getByTestId("mobile-position-swap-cta"));
     expect(screen.getByTestId("mobile-trade-sheet")).toBeInTheDocument();
     expect(screen.getByTestId("mobile-trade-submit")).toHaveTextContent("Connect real wallet to swap");
+  });
+
+  it("shows localized Phantom（深度链接） entry in MobileWalletSheet when stored session exists and restores locally on click", async () => {
+    const user = userEvent.setup();
+    setLocale("zh");
+    mockMatchMedia(true);
+    mocks.wallet.wallets = [
+      { adapter: { name: "Mobile Wallet Adapter" }, readyState: "Loadable" },
+      { adapter: { name: PHANTOM_DEEPLINK_WALLET_NAME }, readyState: "Loadable" },
+    ];
+    mocks.wallet.wallet = { adapter: { name: PHANTOM_DEEPLINK_WALLET_NAME }, readyState: "Loadable" };
+
+    render(
+      <LocaleProvider>
+        <ViewportProvider initialIsMobile={true}>
+          <AppShell>
+            <div>Body</div>
+          </AppShell>
+        </ViewportProvider>
+      </LocaleProvider>
+    );
+
+    await user.click(screen.getByTestId("mobile-connect-btn"));
+    const walletSheet = screen.getByTestId("mobile-wallet-sheet");
+    expect(walletSheet).toHaveTextContent("Mobile Wallet Adapter");
+    const deeplinkBtn = within(walletSheet).getByRole("button", { name: /Phantom（深度链接）/ });
+    expect(deeplinkBtn).toBeInTheDocument();
+
+    // When already selected after refresh, tapping restores locally via connect() without select/redirect
+    await user.click(deeplinkBtn);
+    expect(mocks.wallet.connect).toHaveBeenCalledTimes(1);
+    expect(mocks.wallet.select).not.toHaveBeenCalled();
   });
 });

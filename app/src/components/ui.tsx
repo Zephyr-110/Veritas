@@ -45,6 +45,12 @@ import {
   isPhantomMwaReauthRejectedError,
   markUserWalletSelect,
 } from "@/lib/mwa";
+import {
+  PHANTOM_DEEPLINK_WALLET_NAME,
+  PhantomDeeplinkRedirectError,
+  phantomClusterForCluster,
+  sendIxsViaPhantomDeeplink,
+} from "@/lib/phantom-deeplink";
 import { sendIxs, mustWallet, prefetchLatestBlockhash, type SendWalletLike } from "@/lib/send";
 import type { ClusterName } from "@/lib/types";
 import { useI18n, useLocale, useT } from "@/i18n/provider";
@@ -566,12 +572,25 @@ export function useTx() {
   const run = async (
     label: string,
     build: () => Promise<import("@solana/web3.js").TransactionInstruction[]>,
-    opts?: { marketAddress?: string; action?: string }
+    opts?: { marketAddress?: string; action?: string; redirectOnConfirmPath?: string }
   ): Promise<string | null> => {
     setBusy(true);
     let retryToastId: number | null = null;
     const isMwaWallet = wallet?.adapter?.name === SolanaMobileWalletAdapterWalletName;
+    const isPhantomDeeplink = wallet?.adapter?.name === PHANTOM_DEEPLINK_WALLET_NAME;
     try {
+      if (isPhantomDeeplink) {
+        if (!walletPublicKey) throw new Error("errors.connectWallet");
+        const ixs = await build();
+        await sendIxsViaPhantomDeeplink(connection, walletPublicKey, ixs, {
+          label,
+          action: opts?.action,
+          marketAddress: opts?.marketAddress,
+          redirectOnConfirmPath: opts?.redirectOnConfirmPath,
+          cluster: settings.cluster,
+        });
+        return null;
+      }
       const hasSendTx = typeof sendTransaction === "function";
       const txWallet: SendWalletLike | null = anchorWallet
         ? {
@@ -620,13 +639,22 @@ export function useTx() {
         dismiss(retryToastId);
         retryToastId = null;
       }
+      if (err instanceof PhantomDeeplinkRedirectError) {
+        return null;
+      }
       logTxErrorOnce(opts?.action ?? label, err);
-      if (isWalletSigningFailure(err)) {
+      if (isPhantomDeeplink || isWalletSigningFailure(err)) {
+        const raw = formatRawSigningError(err);
+        const deeplinkMeta = `via=deeplink,cluster=${phantomClusterForCluster(settings.cluster)}`;
         reportClientDiagOnce(err, {
           event: "sign_err",
           action: opts?.action ?? label,
           classifiedAs: parseTxError(err),
-          detail: formatRawSigningError(err),
+          detail: isPhantomDeeplink
+            ? raw
+              ? `${raw} | ${deeplinkMeta}`
+              : deeplinkMeta
+            : raw,
         });
       }
       const isPhantomReauth = isMwaWallet && isPhantomMwaReauthRejectedError(err);
@@ -641,6 +669,7 @@ export function useTx() {
               recovery: {
                 kind: "phantom-mwa-reauth",
                 browseUrl: buildPhantomBrowseUrl(),
+                cluster: settings.cluster,
               },
             }
           : opts
@@ -784,7 +813,13 @@ export function WalletConnectModal() {
                     {w.adapter.icon ? (
                       <img src={w.adapter.icon} alt="" className="h-5 w-5 shrink-0" />
                     ) : null}
-                    <span>{w.adapter.name}</span>
+                    <span>
+                      {w.adapter.name === PHANTOM_DEEPLINK_WALLET_NAME ? (
+                        <StableText k="mwa.phantomDeeplinkWallet" />
+                      ) : (
+                        w.adapter.name
+                      )}
+                    </span>
                   </span>
                   <span className="text-xs text-zinc-400">
                     <StableText k="common.connect" align="end" />

@@ -31,7 +31,9 @@ const reportedErrors = new WeakSet<object>();
 export function scrubDiagSecrets(input: string): string {
   return input
     .replace(/("auth_token"\s*:\s*")[^"]*(")/gi, "$1[REDACTED]$2")
-    .replace(/(auth_token\s*[=:]\s*)([^\s,;}\]'"]+)/gi, "$1[REDACTED]");
+    .replace(/(auth_token\s*[=:]\s*)([^\s,;}\]'"]+)/gi, "$1[REDACTED]")
+    .replace(/("(?:session|secretKey)"\s*:\s*")[^"]*(")/gi, "$1[REDACTED]$2")
+    .replace(/((?:^|[\s,;])(?:session|secretKey)\s*[=:]\s*)([^\s,;}\]'"]+)/gi, "$1[REDACTED]");
 }
 
 export function sanitizeDiagField(raw: unknown, maxLen: number): string {

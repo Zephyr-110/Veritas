@@ -28,6 +28,7 @@ export type ToastKind = "info" | "ok" | "err";
 export type ToastRecovery = {
   kind: "phantom-mwa-reauth";
   browseUrl: string;
+  cluster?: ClusterName;
 };
 
 export type ToastItem = {
