@@ -1,8 +1,11 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   describeRawTxError,
+  extractErrorCauseChain,
+  formatRawSigningError,
   formatSigningErrorDetail,
   isBlockhashExpiredError,
+  isWalletSigningFailure,
   logTxError,
   logTxErrorOnce,
   parseTxError,
@@ -251,6 +254,50 @@ describe("errors", () => {
 
       // Non-signing RPC errors keep returning the translation key untouched
       expect(formatSigningErrorDetail(new Error("429 rate limit"))).toBe("errors.rpcRate");
+    });
+
+    it("walks multi-level .error and .cause chains with protocol error codes, drops redundant generic wrappers, and guards against cycles", () => {
+      setLocale("zh");
+      const protocolErr = Object.assign(new Error("auth_token not valid for identity"), {
+        name: "SolanaMobileWalletAdapterProtocolError",
+        code: -1,
+        jsonRpcMessageId: 2,
+      });
+      // Mirrors wallet-standard-mobile@0.7.1 wrapping protocolErr in generic Error({ cause }),
+      // which wallet-adapter-mobile@3.0.1 then wraps in WalletSignTransactionError(msg, err) (.error)
+      const stdWrapper = new Error("auth_token not valid for identity", { cause: protocolErr });
+      const adapterErr = Object.assign(new Error("auth_token not valid for identity"), {
+        name: "WalletSignTransactionError",
+        error: stdWrapper,
+      });
+
+      const chain = extractErrorCauseChain(adapterErr);
+      expect(chain).toEqual([
+        { name: "WalletSignTransactionError", message: "auth_token not valid for identity" },
+        { name: "Error", message: "auth_token not valid for identity" },
+        {
+          name: "SolanaMobileWalletAdapterProtocolError",
+          code: -1,
+          message: "auth_token not valid for identity",
+        },
+      ]);
+
+      const raw = formatRawSigningError(adapterErr);
+      expect(raw).toBe(
+        "WalletSignTransactionError: auth_token not valid for identity <- SolanaMobileWalletAdapterProtocolError(code=-1): auth_token not valid for identity"
+      );
+      expect(isWalletSigningFailure(stdWrapper)).toBe(true);
+
+      const toastDetail = formatSigningErrorDetail(adapterErr);
+      expect(toastDetail).toContain("SolanaMobileWalletAdapterProtocolError(code=-1)");
+      expect(toastDetail).toContain("auth_token not valid for identity");
+
+      // Self-referential cycle terminates cleanly without stack overflow
+      const cyclic: Error & { cause?: unknown } = new Error("cyclic wallet failure");
+      cyclic.name = "SolanaMobileWalletAdapterError";
+      cyclic.cause = cyclic;
+      expect(extractErrorCauseChain(cyclic)).toHaveLength(1);
+      expect(formatRawSigningError(cyclic)).toContain("SolanaMobileWalletAdapterError");
     });
   });
 });

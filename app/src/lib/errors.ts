@@ -59,28 +59,37 @@ const FRAMEWORK_ERRORS: Record<number, string> = {
   3012: "errors.ataMissing",
 };
 
-function readErrText(err: unknown, depth = 0): string {
-  if (!err || typeof err !== "object" || depth > 2) return String(err ?? "");
+function readErrText(err: unknown, depth = 0, seen = new WeakSet<object>()): string {
+  if (!err || typeof err !== "object" || depth > 6) return String(err ?? "");
+  if (seen.has(err)) return "";
+  seen.add(err);
   const anyErr = err as {
+    name?: string;
+    code?: unknown;
     message?: string;
     logs?: string[];
     transactionLogs?: string[];
     transactionMessage?: string;
-    name?: string;
     error?: unknown;
     cause?: unknown;
   };
+  const codeText =
+    typeof anyErr.code === "string" || typeof anyErr.code === "number"
+      ? `code=${String(anyErr.code)}`
+      : "";
   const logs = Array.isArray(anyErr.logs)
     ? anyErr.logs.join("\n")
     : Array.isArray(anyErr.transactionLogs)
       ? anyErr.transactionLogs.join("\n")
       : "";
-  const nested = anyErr.error && anyErr.error !== err
-    ? readErrText(anyErr.error, depth + 1)
-    : anyErr.cause && anyErr.cause !== err
-      ? readErrText(anyErr.cause, depth + 1)
-      : "";
-  return `${anyErr.name ?? ""}\n${anyErr.message ?? ""}\n${anyErr.transactionMessage ?? ""}\n${logs}\n${nested}\n${String(err)}`;
+  const nestedParts: string[] = [];
+  if (anyErr.error && anyErr.error !== err) {
+    nestedParts.push(readErrText(anyErr.error, depth + 1, seen));
+  }
+  if (anyErr.cause && anyErr.cause !== err && anyErr.cause !== anyErr.error) {
+    nestedParts.push(readErrText(anyErr.cause, depth + 1, seen));
+  }
+  return `${anyErr.name ?? ""}\n${codeText}\n${anyErr.message ?? ""}\n${anyErr.transactionMessage ?? ""}\n${logs}\n${nestedParts.join("\n")}\n${String(err)}`;
 }
 
 export function parseTxError(err: unknown): string {
@@ -257,32 +266,96 @@ const WALLET_SIGNING_ERROR_KEYS = new Set([
 export function isWalletSigningFailure(err: unknown): boolean {
   const key = parseTxError(err);
   if (WALLET_SIGNING_ERROR_KEYS.has(key)) return true;
-  if (err && typeof err === "object") {
-    const name = (err as { name?: unknown }).name;
-    if (
-      typeof name === "string" &&
-      /WalletSignTransaction|WalletSendTransaction|SolanaMobileWalletAdapter|Mwa/i.test(name)
-    ) {
-      return true;
+  const chain = extractErrorCauseChain(err);
+  return chain.some((node) =>
+    /WalletSignTransaction|WalletSendTransaction|SolanaMobileWalletAdapter|Mwa/i.test(node.name)
+  );
+}
+
+export type RawErrorChainNode = {
+  name: string;
+  code?: string | number;
+  message: string;
+};
+
+export function extractErrorCauseChain(err: unknown, maxDepth = 8): RawErrorChainNode[] {
+  const chain: RawErrorChainNode[] = [];
+  const seen = new WeakSet<object>();
+
+  const walk = (node: unknown, depth: number) => {
+    if (node === undefined || node === null || depth > maxDepth) return;
+    if (typeof node !== "object") {
+      chain.push({ name: typeof node, message: String(node) });
+      return;
     }
-  }
-  return false;
+    if (seen.has(node)) return;
+    seen.add(node);
+
+    const anyErr = node as {
+      name?: unknown;
+      code?: unknown;
+      message?: unknown;
+      jsonRpcMessageId?: unknown;
+      error?: unknown;
+      cause?: unknown;
+    };
+    const name =
+      typeof anyErr.name === "string" && anyErr.name
+        ? anyErr.name
+        : node instanceof Error
+          ? node.name
+          : "Error";
+    const code =
+      typeof anyErr.code === "string" || typeof anyErr.code === "number"
+        ? anyErr.code
+        : undefined;
+    const message = typeof anyErr.message === "string" ? anyErr.message : String(node);
+    chain.push({ name, ...(code !== undefined ? { code } : {}), message });
+
+    const nextCandidates: unknown[] = [];
+    if (anyErr.error && anyErr.error !== node) nextCandidates.push(anyErr.error);
+    if (anyErr.cause && anyErr.cause !== node && anyErr.cause !== anyErr.error) {
+      nextCandidates.push(anyErr.cause);
+    }
+    for (const next of nextCandidates) {
+      walk(next, depth + 1);
+    }
+  };
+
+  walk(err, 0);
+  return chain;
 }
 
 export function formatRawSigningError(err: unknown): string {
-  const summary = describeRawTxError(err);
-  const head = summary.message ? `${summary.name}: ${summary.message}` : summary.name;
-  let full = head;
-  if (summary.cause) {
-    const causePart = summary.cause.message
-      ? `${summary.cause.name}: ${summary.cause.message}`
-      : summary.cause.name;
-    if (causePart && !head.includes(summary.cause.message || causePart)) {
-      full = `${head} (cause: ${causePart})`;
+  const chain = extractErrorCauseChain(err);
+  if (chain.length === 0) return "";
+
+  const parts: string[] = [];
+  for (let i = 0; i < chain.length; i += 1) {
+    const node = chain[i];
+    const label = node.code !== undefined ? `${node.name}(code=${node.code})` : node.name;
+    const formatted = node.message ? `${label}: ${node.message}` : label;
+    // Drop redundant middle generic `Error` wrappers that add no new name/code/message
+    if (
+      i > 0 &&
+      node.name === "Error" &&
+      node.code === undefined &&
+      chain.some(
+        (other, idx) =>
+          idx !== i &&
+          other.message === node.message &&
+          (other.name !== "Error" || other.code !== undefined)
+      )
+    ) {
+      continue;
+    }
+    if (!parts.includes(formatted)) {
+      parts.push(formatted);
     }
   }
-  const normalized = full.replace(/\s+/g, " ").trim();
-  return normalized.length > 260 ? `${normalized.slice(0, 257)}...` : normalized;
+
+  const normalized = parts.join(" <- ").replace(/\s+/g, " ").trim();
+  return normalized.length > 520 ? `${normalized.slice(0, 517)}...` : normalized;
 }
 
 /**

@@ -24,13 +24,25 @@ export const WALLET_NAME_STORAGE_KEY = "walletName";
 export const MWA_SIGN_TIMEOUT_MS = 60_000;
 export const MWA_RETURN_GRACE_MS = 8_000;
 export const MWA_LAUNCH_CHECK_MS = 8_000;
+export const MWA_REAUTH_CLEAR_GRACE_MS = 1_500;
 
 export type MwaChain = "solana:devnet" | "solana:testnet" | "solana:mainnet";
+
+export type MwaSocketTrace = {
+  attempted: number;
+  opened: number;
+  messagesIn: number;
+  errors: number;
+  lastCloseCode?: number;
+  lastCloseReason?: string;
+  lastCloseClean?: boolean;
+};
 
 export type MwaGuardContext = {
   didLeavePage: boolean;
   didHidePage: boolean;
   elapsedMs: number;
+  socketTrace?: MwaSocketTrace;
 };
 
 export class MwaWalletNotLaunchedError extends Error {
@@ -90,6 +102,8 @@ export type MwaTxGuardOptions = {
   signTimeoutMs?: number;
   returnGraceMs?: number;
   launchCheckMs?: number;
+  reauthClearGraceMs?: number;
+  observeLocalSocket?: boolean;
 };
 
 const LOOPBACK_FETCH_PATCHED = Symbol("veritas.mwaLoopbackFetch");
@@ -167,8 +181,12 @@ export function encodeBase58(bytes: Uint8Array): string {
 
 function decodeBase64ToBytes(value: string): Uint8Array | null {
   try {
+    const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+    const rem = normalized.length % 4;
+    if (rem === 1) return null;
+    const padded = rem === 0 ? normalized : normalized + "=".repeat(4 - rem);
     if (typeof atob === "function") {
-      const bin = atob(value);
+      const bin = atob(padded);
       const out = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i += 1) {
         out[i] = bin.charCodeAt(i);
@@ -176,7 +194,7 @@ function decodeBase64ToBytes(value: string): Uint8Array | null {
       return out;
     }
     if (typeof Buffer !== "undefined") {
-      return new Uint8Array(Buffer.from(value, "base64"));
+      return new Uint8Array(Buffer.from(padded, "base64"));
     }
     return null;
   } catch {
@@ -198,6 +216,16 @@ export function normalizeMwaSignature(signature: string): string {
     }
   }
   return signature;
+}
+
+function clearStoredMwaAuthCache(): void {
+  const storage = getStorageSafe();
+  if (!storage) return;
+  try {
+    storage.removeItem(MWA_AUTH_CACHE_KEY);
+  } catch {
+    /* storage unavailable */
+  }
 }
 
 function coercePublicKeyBytes(rawPublicKey: unknown, rawAddress: unknown): Uint8Array | null {
@@ -231,6 +259,14 @@ function coercePublicKeyBytes(rawPublicKey: unknown, rawAddress: unknown): Uint8
     }
   }
   if (typeof rawAddress === "string" && rawAddress.length > 0) {
+    // Try base64 first when the string carries base64 indicators (`=`, `+`, `/`) so
+    // MWA protocol base64 addresses decode directly without mutating the protocol field.
+    if (rawAddress.endsWith("=") || /[+/]/.test(rawAddress)) {
+      const decoded = decodeBase64ToBytes(rawAddress);
+      if (decoded && decoded.length === 32) {
+        return decoded;
+      }
+    }
     try {
       return new PublicKey(rawAddress).toBytes();
     } catch {
@@ -248,6 +284,10 @@ function coercePublicKeyBytes(rawPublicKey: unknown, rawAddress: unknown): Uint8
  * silent `autoConnect` (`#handleWalletCapabilitiesResult`) never throws on missing/partial
  * `capabilities.features` or serialized `publicKey` shapes (which would otherwise cause
  * `WalletProvider` to wipe `localStorage["walletName"]` on page refresh).
+ *
+ * IMPORTANT: Never overwrites an existing protocol `account.address` encoding (e.g. base64
+ * returned by MWA protocol); preserves `account.address` verbatim and only synthesizes a
+ * fallback base58 address when `account.address` is absent.
  */
 export function normalizeCachedMwaAuthorization(
   raw: unknown,
@@ -269,9 +309,11 @@ export function normalizeCachedMwaAuthorization(
     } catch {
       continue;
     }
+    const preservedAddress =
+      typeof acc.address === "string" && acc.address.length > 0 ? acc.address : base58Addr;
     normalizedAccounts.push({
       ...acc,
-      address: base58Addr,
+      address: preservedAddress,
       publicKey: pkBytes,
       chains: Array.isArray(acc.chains) && acc.chains.length > 0 ? acc.chains : [defaultChain],
       features:
@@ -323,13 +365,19 @@ export function createResilientMwaAuthorizationCache(
   opts?: {
     baseCache?: AuthorizationResultCache;
     onClear?: () => void;
+    onSet?: (authorizationResult: unknown) => void;
+    onGet?: (authorizationResult: unknown) => void;
   }
 ): AuthorizationResultCache {
   const baseCache = opts?.baseCache ?? createDefaultAuthorizationResultCache();
   return {
     async clear() {
       opts?.onClear?.();
-      await baseCache.clear();
+      try {
+        await baseCache.clear();
+      } finally {
+        clearStoredMwaAuthCache();
+      }
     },
     async get() {
       let raw: unknown;
@@ -349,11 +397,16 @@ export function createResilientMwaAuthorizationCache(
           }
         }
       }
-      return normalizeCachedMwaAuthorization(raw, defaultChain) as
+      const normalized = normalizeCachedMwaAuthorization(raw, defaultChain) as
         | Awaited<ReturnType<AuthorizationResultCache["get"]>>
         | undefined;
+      if (normalized) {
+        opts?.onGet?.(normalized);
+      }
+      return normalized;
     },
     async set(authorizationResult) {
+      opts?.onSet?.(authorizationResult);
       await baseCache.set(authorizationResult);
     },
   };
@@ -940,15 +993,108 @@ function isUnlaunchedWalletError(err: unknown): boolean {
   );
 }
 
+const activeSocketTraces = new Set<MwaSocketTrace>();
+let originalWindowWebSocket: typeof WebSocket | null = null;
+
+function isLocalMwaSocketUrl(url: string | URL): boolean {
+  const text = typeof url === "string" ? url : url.toString();
+  return /^ws:\/\/(?:localhost|127\.0\.0\.1):\d+\/solana-wallet/i.test(text);
+}
+
+/**
+ * Passive, read-only observer for local MWA loopback WebSockets (`ws://localhost:<port>/solana-wallet`).
+ * Does not alter WebSocket construction, protocol, or payloads for any URL; restores the original
+ * `window.WebSocket` reference-counted as soon as no MWA tx guard is active.
+ */
+function acquireLocalMwaSocketObserver(): {
+  trace: MwaSocketTrace;
+  release: () => void;
+} {
+  const trace: MwaSocketTrace = {
+    attempted: 0,
+    opened: 0,
+    messagesIn: 0,
+    errors: 0,
+  };
+  if (typeof window === "undefined" || typeof window.WebSocket !== "function") {
+    return { trace, release: () => {} };
+  }
+
+  activeSocketTraces.add(trace);
+  if (!originalWindowWebSocket) {
+    const OrigWS = window.WebSocket;
+    originalWindowWebSocket = OrigWS;
+    const WrappedWS = new Proxy(OrigWS, {
+      construct(target, argArray, newTarget) {
+        const ws = Reflect.construct(target, argArray, newTarget) as WebSocket;
+        const rawUrl = argArray[0] as string | URL | undefined;
+        if (rawUrl && isLocalMwaSocketUrl(rawUrl)) {
+          activeSocketTraces.forEach((entry) => {
+            entry.attempted += 1;
+          });
+          ws.addEventListener("open", () => {
+            activeSocketTraces.forEach((entry) => {
+              entry.opened += 1;
+            });
+          });
+          ws.addEventListener("message", () => {
+            activeSocketTraces.forEach((entry) => {
+              entry.messagesIn += 1;
+            });
+          });
+          ws.addEventListener("error", () => {
+            activeSocketTraces.forEach((entry) => {
+              entry.errors += 1;
+            });
+          });
+          ws.addEventListener("close", (ev) => {
+            const closeEv = ev as CloseEvent;
+            activeSocketTraces.forEach((entry) => {
+              entry.lastCloseCode = closeEv.code;
+              entry.lastCloseReason = closeEv.reason || undefined;
+              entry.lastCloseClean = closeEv.wasClean;
+            });
+          });
+        }
+        return ws;
+      },
+    });
+    try {
+      window.WebSocket = WrappedWS;
+    } catch {
+      originalWindowWebSocket = null;
+    }
+  }
+
+  let released = false;
+  return {
+    trace,
+    release: () => {
+      if (released) return;
+      released = true;
+      activeSocketTraces.delete(trace);
+      if (activeSocketTraces.size === 0 && originalWindowWebSocket) {
+        try {
+          window.WebSocket = originalWindowWebSocket;
+        } catch {
+          /* ignore restore failure on non-writable stub */
+        }
+        originalWindowWebSocket = null;
+      }
+    },
+  };
+}
+
 /**
  * Guards an MWA signing/sending operation against mobile hang and silent-block modes:
- * 1. `@solana-mobile/wallet-standard-mobile@0.7.1`'s `#transact` (`cancelOnDisconnect=false`)
- *    entering `await new Promise(() => {})` forever when `#performReauthorization` fails and
- *    calls `this.#disconnect()` -> `authorizationCache.clear()`.
+ * 1. Real operation rejections ALWAYS win over synthetic cache-clear aborts: when `onClear`
+ *    fires, the guard waits `reauthClearGraceMs` so any library rejection (with original
+ *    name/message/protocol code/cause chain) surfaces intact. Only if the operation truly
+ *    hangs unsettled (upstream `wallet-standard-mobile@0.7.1:1552` `await new Promise(() => {})`)
+ *    does the fallback abort settle the promise with socket/session diagnostics.
  * 2. Distinguishes "wallet never opened" (`!didLeavePage` -> offers a fresh-gesture relaunch
  *    button and throws `MwaWalletNotLaunchedError`, never blaming user rejection) from
- *    "reauthorization cleared after leaving page" (`MwaReauthClearedError`) and real in-wallet
- *    rejections.
+ *    reauth-cleared hangs (`MwaReauthClearedError`) and real in-wallet rejections.
  * 3. `@solana-mobile/mobile-wallet-adapter-protocol@3.0.2`'s `startScenario` never rejecting
  *    on clean WebSocket close (`wasClean: true`) or when the user swipes away the wallet app
  *    and returns to Chrome without tapping Reject.
@@ -966,6 +1112,8 @@ export function runWithMwaTxGuard<T>(
   const signTimeoutMs = hooks.opts?.signTimeoutMs ?? MWA_SIGN_TIMEOUT_MS;
   const returnGraceMs = hooks.opts?.returnGraceMs ?? MWA_RETURN_GRACE_MS;
   const launchCheckMs = hooks.opts?.launchCheckMs ?? MWA_LAUNCH_CHECK_MS;
+  const reauthClearGraceMs = hooks.opts?.reauthClearGraceMs ?? MWA_REAUTH_CLEAR_GRACE_MS;
+  const observeLocalSocket = hooks.opts?.observeLocalSocket ?? false;
   const checkActivation = hooks.ensureActivation ?? ensureMwaUserActivation;
   const offerRelaunch = hooks.promptRelaunch ?? promptMwaRelaunch;
 
@@ -978,13 +1126,19 @@ export function runWithMwaTxGuard<T>(
       let totalElapsedMs = 0;
       const startedAt = Date.now();
       let returnTimer: ReturnType<typeof setTimeout> | undefined;
+      let clearGraceTimer: ReturnType<typeof setTimeout> | undefined;
       let tickInterval: ReturnType<typeof setInterval> | undefined;
       let unregisterAbort: (() => void) | null = null;
+      const socketObserver = observeLocalSocket ? acquireLocalMwaSocketObserver() : null;
 
       const clearTimers = () => {
         if (returnTimer !== undefined) {
           clearTimeout(returnTimer);
           returnTimer = undefined;
+        }
+        if (clearGraceTimer !== undefined) {
+          clearTimeout(clearGraceTimer);
+          clearGraceTimer = undefined;
         }
         if (tickInterval !== undefined) {
           clearInterval(tickInterval);
@@ -996,12 +1150,14 @@ export function runWithMwaTxGuard<T>(
         didLeavePage,
         didHidePage,
         elapsedMs: Date.now() - startedAt,
+        ...(socketObserver ? { socketTrace: { ...socketObserver.trace } } : {}),
       });
 
       const finish = (outcome: { ok: true; value: T } | { ok: false; err: unknown }) => {
         if (settled) return;
         settled = true;
         clearTimers();
+        socketObserver?.release();
         if (unregisterAbort) {
           unregisterAbort();
           unregisterAbort = null;
@@ -1098,9 +1254,22 @@ export function runWithMwaTxGuard<T>(
         }
       };
 
+      // Defer synthetic cache-clear abort by `reauthClearGraceMs` so any real rejection
+      // from `operation()` (carrying the library's original error/protocol code) ALWAYS wins.
       unregisterAbort = hooks.registerAbort((errOrFactory) => {
-        const err = typeof errOrFactory === "function" ? errOrFactory(snapshotContext()) : errOrFactory;
-        finish({ ok: false, err });
+        if (settled || clearGraceTimer !== undefined) return;
+        const triggerFallback = () => {
+          clearGraceTimer = undefined;
+          if (settled) return;
+          const err =
+            typeof errOrFactory === "function" ? errOrFactory(snapshotContext()) : errOrFactory;
+          finish({ ok: false, err });
+        };
+        if (reauthClearGraceMs <= 0) {
+          triggerFallback();
+        } else {
+          clearGraceTimer = setTimeout(triggerFallback, reauthClearGraceMs);
+        }
       });
 
       if (typeof document !== "undefined") {
@@ -1233,6 +1402,7 @@ function hardenMwaAdapter(
   adapter: SolanaMobileWalletAdapter,
   inFlightAborts: Set<(errOrFactory: Error | ((ctx: MwaGuardContext) => Error)) => void>,
   setExplicitDisconnect: (active: boolean) => void,
+  clearAuthorizationCache: () => Promise<void>,
   txGuardOpts?: MwaTxGuardOptions
 ): void {
   const registerAbort = (
@@ -1244,13 +1414,17 @@ function hardenMwaAdapter(
     };
   };
   const canRelaunch = () => adapter.connected;
+  const resolvedGuardOpts: MwaTxGuardOptions = {
+    observeLocalSocket: true,
+    ...txGuardOpts,
+  };
 
   const origSignTransaction = adapter.signTransaction.bind(adapter);
   adapter.signTransaction = (<T extends Transaction | VersionedTransaction>(tx: T) =>
     runWithMwaTxGuard(() => origSignTransaction(tx), {
       registerAbort,
       canRelaunch,
-      opts: txGuardOpts,
+      opts: resolvedGuardOpts,
     })) as typeof adapter.signTransaction;
 
   const origSignAllTransactions = adapter.signAllTransactions.bind(adapter);
@@ -1258,7 +1432,7 @@ function hardenMwaAdapter(
     runWithMwaTxGuard(() => origSignAllTransactions(txs), {
       registerAbort,
       canRelaunch,
-      opts: txGuardOpts,
+      opts: resolvedGuardOpts,
     })) as typeof adapter.signAllTransactions;
 
   const origSendTransaction = adapter.sendTransaction.bind(adapter);
@@ -1272,7 +1446,7 @@ function hardenMwaAdapter(
       {
         registerAbort,
         canRelaunch,
-        opts: txGuardOpts,
+        opts: resolvedGuardOpts,
       }
     )) as typeof adapter.sendTransaction;
 
@@ -1282,9 +1456,85 @@ function hardenMwaAdapter(
     try {
       await origDisconnect();
     } finally {
+      try {
+        await clearAuthorizationCache();
+      } catch {
+        /* ignore cache clear failure */
+      }
+      clearStoredMwaAuthCache();
       setExplicitDisconnect(false);
     }
   };
+}
+
+function summarizeSocketTrace(trace?: MwaSocketTrace): string {
+  if (!trace) return "";
+  const closePart =
+    trace.lastCloseCode !== undefined
+      ? `/${trace.lastCloseCode}${trace.lastCloseReason ? `:${trace.lastCloseReason}` : ""}:${trace.lastCloseClean ? "clean" : "drop"}`
+      : "";
+  return `,ws=${trace.attempted}/${trace.opened}/${trace.messagesIn}/${trace.errors}${closePart}`;
+}
+
+/**
+ * Upstream `@solana-mobile/wallet-standard-mobile@0.7.1` has a bug in `#performReauthorization`
+ * + `#transact`: when reauth catches `e`, line 1500 calls `this.#disconnect()` (synchronously
+ * triggering `authorizationCache.clear()` and incrementing `#connectionGeneration`), then line
+ * 1501 immediately throws `new Error(getErrorMessage(e), { cause: e })`, which `#transact`
+ * line 1552 catches and discards into `await new Promise(() => {})` because the generation
+ * changed with `cancelOnDisconnect = false`.
+ *
+ * This single-microtask passive observer runs ONLY during that exact synchronous turn after
+ * `onClear` fires during an active MWA signing guard so the real upstream `cause` (protocol
+ * error code + message) is never lost to line 1552's black hole, and restores `globalThis.Error`
+ * immediately upon capture or in the very next microtask.
+ */
+export function captureNextMicrotaskErrorCause(onCaptured: (cause: unknown) => void): void {
+  if (typeof globalThis === "undefined" || typeof globalThis.Error !== "function") return;
+  const OrigError = globalThis.Error;
+  let restored = false;
+  const restore = () => {
+    if (restored) return;
+    restored = true;
+    try {
+      if (globalThis.Error === WrappedError) {
+        globalThis.Error = OrigError;
+      }
+    } catch {
+      /* ignore non-writable Error global */
+    }
+  };
+  const inspectOptions = (options: unknown) => {
+    if (
+      options &&
+      typeof options === "object" &&
+      "cause" in options &&
+      (options as { cause?: unknown }).cause !== undefined
+    ) {
+      onCaptured((options as { cause?: unknown }).cause);
+      restore();
+    }
+  };
+  const WrappedError: ErrorConstructor = new Proxy(OrigError, {
+    construct(target, argArray, newTarget): Error {
+      inspectOptions(argArray[1]);
+      return Reflect.construct(
+        target,
+        argArray,
+        newTarget === WrappedError ? target : newTarget
+      ) as Error;
+    },
+    apply(target, thisArg, argArray): Error {
+      inspectOptions(argArray[1]);
+      return Reflect.apply(target, thisArg, argArray) as Error;
+    },
+  });
+  try {
+    globalThis.Error = WrappedError;
+  } catch {
+    return;
+  }
+  queueMicrotask(restore);
 }
 
 export function createAndroidWallets(
@@ -1305,18 +1555,58 @@ export function createAndroidWallets(
   >();
   let explicitDisconnectInProgress = false;
   let adapterRef: SolanaMobileWalletAdapter | null = null;
+  let lastAuthMeta = `chain=${chain}`;
+
+  const recordAuthMeta = (raw: unknown) => {
+    if (!raw || typeof raw !== "object") return;
+    const rec = raw as {
+      chain?: unknown;
+      wallet_uri_base?: unknown;
+      auth_token?: unknown;
+      capabilities?: { features?: unknown; supports_sign_and_send_transactions?: unknown };
+    };
+    let uriHost = "none";
+    if (typeof rec.wallet_uri_base === "string" && rec.wallet_uri_base) {
+      try {
+        uriHost = new URL(rec.wallet_uri_base).host || rec.wallet_uri_base;
+      } catch {
+        uriHost = "invalid";
+      }
+    }
+    const featList = Array.isArray(rec.capabilities?.features)
+      ? rec.capabilities.features.filter((f): f is string => typeof f === "string")
+      : [];
+    const signTx = featList.includes("solana:signTransactions") ? 1 : 0;
+    const sendTx = rec.capabilities?.supports_sign_and_send_transactions ? 1 : 0;
+    lastAuthMeta = `chain=${typeof rec.chain === "string" ? rec.chain : chain},uriBase=${uriHost},tok=${rec.auth_token ? 1 : 0},signTx=${signTx},sendTx=${sendTx}`;
+  };
 
   const authorizationResultCache = createResilientMwaAuthorizationCache(chain, {
+    onSet: recordAuthMeta,
+    onGet: recordAuthMeta,
     onClear: () => {
       if (explicitDisconnectInProgress || inFlightAborts.size === 0) return;
-      const errFactory = (ctx: MwaGuardContext) =>
-        ctx.didLeavePage
+      let capturedCause: unknown;
+      captureNextMicrotaskErrorCause((cause) => {
+        if (capturedCause === undefined) {
+          capturedCause = cause;
+        }
+      });
+      const errFactory = (ctx: MwaGuardContext) => {
+        const diag = `elapsed=${ctx.elapsedMs}ms,leave=${ctx.didLeavePage ? 1 : 0},hide=${ctx.didHidePage ? 1 : 0},${lastAuthMeta}${summarizeSocketTrace(ctx.socketTrace)}`;
+        const walletConnectedOrReauth =
+          ctx.didLeavePage ||
+          Boolean(ctx.socketTrace && ctx.socketTrace.opened > 0) ||
+          capturedCause !== undefined;
+        return walletConnectedOrReauth
           ? new MwaReauthClearedError(
-              `MWA reauthorization failed and cleared session cache after ${ctx.elapsedMs}ms (didHidePage=${ctx.didHidePage}) (ERROR_REAUTH_CLEARED)`
+              `reauth failed (${diag}) (ERROR_REAUTH_CLEARED)`,
+              capturedCause !== undefined ? { cause: capturedCause } : undefined
             )
           : new MwaWalletNotLaunchedError(
-              `MWA authorization cache cleared before wallet opened (elapsedMs=${ctx.elapsedMs}) (ERROR_WALLET_NOT_LAUNCHED)`
+              `MWA authorization cache cleared before wallet opened (${diag}) (ERROR_WALLET_NOT_LAUNCHED)`
             );
+      };
       const pending = Array.from(inFlightAborts);
       inFlightAborts.clear();
       for (const abort of pending) {
@@ -1344,7 +1634,8 @@ export function createAndroidWallets(
     inFlightAborts,
     (active) => {
       explicitDisconnectInProgress = active;
-    }
+    },
+    () => authorizationResultCache.clear()
   );
 
   if (userAgent === undefined) {

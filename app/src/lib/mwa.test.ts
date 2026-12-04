@@ -14,6 +14,7 @@ import {
   VERITAS_MWA_IDENTITY,
   WALLET_NAME_STORAGE_KEY,
   autoConnectMobileWallet,
+  captureNextMicrotaskErrorCause,
   createAndroidWallets,
   createResilientMwaAuthorizationCache,
   encodeBase58,
@@ -810,7 +811,7 @@ describe("Android Mobile Wallet Adapter (MWA) helpers", () => {
           return () => aborts.delete(abort);
         },
         canRelaunch: () => false,
-        opts: { signTimeoutMs: 5000, launchCheckMs: 5000, returnGraceMs: 5000 },
+        opts: { signTimeoutMs: 5000, launchCheckMs: 5000, returnGraceMs: 5000, reauthClearGraceMs: 30 },
       }
     );
 
@@ -824,7 +825,7 @@ describe("Android Mobile Wallet Adapter (MWA) helpers", () => {
         return () => aborts.delete(abort);
       },
       canRelaunch: () => false,
-      opts: { signTimeoutMs: 5000, launchCheckMs: 5000, returnGraceMs: 5000 },
+      opts: { signTimeoutMs: 5000, launchCheckMs: 5000, returnGraceMs: 5000, reauthClearGraceMs: 30 },
     });
     window.dispatchEvent(new Event("blur"));
     void cache.clear();
@@ -928,5 +929,294 @@ describe("Android Mobile Wallet Adapter (MWA) helpers", () => {
     expect(normalizeMwaSignature(buggyBase64)).toBe(expectedBase58);
     // Already-canonical base58 signatures pass through untouched
     expect(normalizeMwaSignature(expectedBase58)).toBe(expectedBase58);
+  });
+
+  it("lets operation's real rejection win over onClear synthetic abort instead of overwriting the raw library error", async () => {
+    const aborts = new Set<(errOrFactory: Error | ((ctx: MwaGuardContext) => Error)) => void>();
+    const protocolErr = Object.assign(new Error("authorization request failed"), {
+      name: "SolanaMobileWalletAdapterProtocolError",
+      code: -1,
+    });
+    const realWalletErr = Object.assign(new Error("authorization request failed"), {
+      name: "WalletSignTransactionError",
+      error: new Error("authorization request failed", { cause: protocolErr }),
+    });
+
+    const guarded = runWithMwaTxGuard(
+      () =>
+        new Promise<string>((_, reject) => {
+          // Simulate onClear firing synchronously BEFORE the operation rejects asynchronously
+          aborts.forEach((fn) =>
+            fn(() => new MwaReauthClearedError("synthetic abort (ERROR_REAUTH_CLEARED)"))
+          );
+          setTimeout(() => reject(realWalletErr), 15);
+        }),
+      {
+        registerAbort: (abort) => {
+          aborts.add(abort);
+          return () => aborts.delete(abort);
+        },
+        canRelaunch: () => false,
+        opts: {
+          signTimeoutMs: 5000,
+          launchCheckMs: 5000,
+          returnGraceMs: 5000,
+          reauthClearGraceMs: 120,
+        },
+      }
+    );
+
+    const caught = await guarded.catch((e) => e);
+    expect(caught).toBe(realWalletErr);
+    expect(caught).not.toBeInstanceOf(MwaReauthClearedError);
+    expect(caught).not.toBeInstanceOf(MwaWalletNotLaunchedError);
+  });
+
+  it("captures upstream reauth { cause } synchronously in a single microtask and restores globalThis.Error cleanly", async () => {
+    const OrigError = globalThis.Error;
+    const protoErr = Object.assign(new Error("auth_token rejected"), {
+      name: "SolanaMobileWalletAdapterProtocolError",
+      code: -1,
+    });
+    let captured: unknown;
+
+    captureNextMicrotaskErrorCause((cause) => {
+      captured = cause;
+    });
+    const wrapped = new Error(protoErr.message, { cause: protoErr });
+
+    expect(captured).toBe(protoErr);
+    expect(wrapped).toBeInstanceOf(OrigError);
+    expect(globalThis.Error).toBe(OrigError);
+
+    // When no { cause } Error is constructed, globalThis.Error still restores in the next microtask
+    let missed: unknown;
+    captureNextMicrotaskErrorCause((cause) => {
+      missed = cause;
+    });
+    new Error("plain error without cause");
+    await Promise.resolve();
+    expect(missed).toBeUndefined();
+    expect(globalThis.Error).toBe(OrigError);
+  });
+
+  it("observes local MWA WebSocket lifecycle passively during unsettled hangs and restores window.WebSocket", async () => {
+    const OrigWS = window.WebSocket;
+    type Listener = (ev: unknown) => void;
+    const createdSockets: Array<{ url: string; emit: (type: string, ev?: unknown) => void }> = [];
+
+    class FakeWS {
+      readonly url: string;
+      private listeners = new Map<string, Set<Listener>>();
+      constructor(url: string | URL) {
+        this.url = String(url);
+        createdSockets.push({
+          url: this.url,
+          emit: (type: string, ev: unknown = {}) => {
+            this.listeners.get(type)?.forEach((fn) => fn(ev));
+          },
+        });
+      }
+      addEventListener(type: string, fn: Listener) {
+        const set = this.listeners.get(type) ?? new Set<Listener>();
+        set.add(fn);
+        this.listeners.set(type, set);
+      }
+      removeEventListener(type: string, fn: Listener) {
+        this.listeners.get(type)?.delete(fn);
+      }
+      close() {}
+    }
+
+    Object.defineProperty(window, "WebSocket", {
+      writable: true,
+      configurable: true,
+      value: FakeWS,
+    });
+
+    try {
+      const aborts = new Set<(errOrFactory: Error | ((ctx: MwaGuardContext) => Error)) => void>();
+      let capturedCtx: MwaGuardContext | null = null;
+
+      const hung = runWithMwaTxGuard(
+        () =>
+          new Promise<string>(() => {
+            // Non-MWA WebSocket must not be counted
+            new window.WebSocket("wss://api.devnet.solana.com/");
+            // Local MWA WebSocket is observed passively
+            new window.WebSocket("ws://localhost:52100/solana-wallet");
+            const localSock = createdSockets.find((s) => s.url.includes("/solana-wallet"))!;
+            localSock.emit("open");
+            localSock.emit("message", { data: new Blob([]) });
+            localSock.emit("close", { code: 1000, reason: "normal", wasClean: true });
+            aborts.forEach((fn) =>
+              fn((ctx) => {
+                capturedCtx = ctx;
+                return new MwaReauthClearedError("hung after clear (ERROR_REAUTH_CLEARED)");
+              })
+            );
+          }),
+        {
+          registerAbort: (abort) => {
+            aborts.add(abort);
+            return () => aborts.delete(abort);
+          },
+          canRelaunch: () => false,
+          opts: {
+            observeLocalSocket: true,
+            reauthClearGraceMs: 30,
+            launchCheckMs: 5000,
+            signTimeoutMs: 5000,
+            returnGraceMs: 5000,
+          },
+        }
+      );
+
+      await expect(hung).rejects.toBeInstanceOf(MwaReauthClearedError);
+      expect(capturedCtx).not.toBeNull();
+      expect(capturedCtx!.socketTrace).toEqual({
+        attempted: 1,
+        opened: 1,
+        messagesIn: 1,
+        errors: 0,
+        lastCloseCode: 1000,
+        lastCloseReason: "normal",
+        lastCloseClean: true,
+      });
+      // window.WebSocket is cleanly restored to FakeWS once guard completes
+      expect(window.WebSocket).toBe(FakeWS);
+    } finally {
+      Object.defineProperty(window, "WebSocket", {
+        writable: true,
+        configurable: true,
+        value: OrigWS,
+      });
+    }
+  });
+
+  it("normalizeCachedMwaAuthorization preserves protocol base64 account.address verbatim while deriving exact publicKey bytes", async () => {
+    const origUa = Object.getOwnPropertyDescriptor(window.navigator, "userAgent");
+    const origSecure = Object.getOwnPropertyDescriptor(window, "isSecureContext");
+    const kp = Keypair.generate();
+    const rawBytes = kp.publicKey.toBytes();
+    const base64Addr = Buffer.from(rawBytes).toString("base64");
+    const base58Addr = kp.publicKey.toBase58();
+    expect(base64Addr).not.toBe(base58Addr);
+
+    // 1. Direct normalization with ONLY base64 protocol address (no publicKey field)
+    const normalized = normalizeCachedMwaAuthorization(
+      {
+        auth_token: "tok-b64-1",
+        accounts: [{ address: base64Addr, label: "Main" }],
+      },
+      "solana:devnet"
+    );
+    expect(normalized).toBeDefined();
+    const accounts = normalized!.accounts as Array<{ address: string; publicKey: Uint8Array }>;
+    expect(accounts[0].address).toBe(base64Addr);
+    expect(Array.from(accounts[0].publicKey)).toEqual(Array.from(rawBytes));
+
+    // 2. End-to-end cache get + adapter.autoConnect works even when default cache fails base58 decode on base64 address
+    Object.defineProperty(window.navigator, "userAgent", {
+      configurable: true,
+      value: ANDROID_CHROME_UA,
+    });
+    Object.defineProperty(window, "isSecureContext", {
+      configurable: true,
+      value: true,
+    });
+
+    try {
+      window.localStorage.setItem(
+        MWA_AUTH_CACHE_KEY,
+        JSON.stringify({
+          auth_token: "tok-b64-2",
+          accounts: [{ address: base64Addr }],
+          capabilities: {
+            features: ["solana:signTransactions"],
+            supports_sign_and_send_transactions: true,
+            supported_transaction_versions: ["legacy", 0],
+          },
+        })
+      );
+
+      const cache = createResilientMwaAuthorizationCache("solana:devnet");
+      const cached = (await cache.get()) as unknown as {
+        accounts: Array<{ address: string; publicKey: Uint8Array }>;
+      };
+      expect(cached).toBeDefined();
+      expect(cached.accounts[0].address).toBe(base64Addr);
+      expect(Array.from(cached.accounts[0].publicKey)).toEqual(Array.from(rawBytes));
+
+      const [adapter] = createAndroidWallets("devnet", ANDROID_CHROME_UA);
+      await adapter.autoConnect();
+      expect(adapter.connected).toBe(true);
+      expect(adapter.publicKey?.toBase58()).toBe(base58Addr);
+    } finally {
+      if (origUa) Object.defineProperty(window.navigator, "userAgent", origUa);
+      if (origSecure) Object.defineProperty(window, "isSecureContext", origSecure);
+    }
+  });
+
+  it("adapter.disconnect() genuinely clears MWA authorization cache from localStorage even if base clear is async or fails", async () => {
+    const origUa = Object.getOwnPropertyDescriptor(window.navigator, "userAgent");
+    const origSecure = Object.getOwnPropertyDescriptor(window, "isSecureContext");
+    const kp = Keypair.generate();
+
+    Object.defineProperty(window.navigator, "userAgent", {
+      configurable: true,
+      value: ANDROID_CHROME_UA,
+    });
+    Object.defineProperty(window, "isSecureContext", {
+      configurable: true,
+      value: true,
+    });
+
+    try {
+      window.localStorage.setItem(
+        MWA_AUTH_CACHE_KEY,
+        JSON.stringify({
+          auth_token: "tok-disconnect-1",
+          accounts: [
+            {
+              address: kp.publicKey.toBase58(),
+              publicKey: Array.from(kp.publicKey.toBytes()),
+            },
+          ],
+          capabilities: {
+            features: ["solana:signTransactions"],
+            supports_sign_and_send_transactions: true,
+            supported_transaction_versions: ["legacy", 0],
+          },
+        })
+      );
+
+      const [adapter] = createAndroidWallets("devnet", ANDROID_CHROME_UA);
+      await adapter.autoConnect();
+      expect(adapter.connected).toBe(true);
+      expect(window.localStorage.getItem(MWA_AUTH_CACHE_KEY)).not.toBeNull();
+
+      await adapter.disconnect();
+      expect(adapter.connected).toBe(false);
+      expect(window.localStorage.getItem(MWA_AUTH_CACHE_KEY)).toBeNull();
+
+      const freshCache = createResilientMwaAuthorizationCache("solana:devnet");
+      expect(await freshCache.get()).toBeUndefined();
+
+      // Even if a custom baseCache.clear() rejects, createResilientMwaAuthorizationCache.clear() still wipes localStorage
+      window.localStorage.setItem(MWA_AUTH_CACHE_KEY, JSON.stringify({ auth_token: "stale" }));
+      const failingCache = createResilientMwaAuthorizationCache("solana:devnet", {
+        baseCache: {
+          clear: vi.fn().mockRejectedValue(new Error("base clear failed")),
+          get: vi.fn().mockResolvedValue(undefined),
+          set: vi.fn().mockResolvedValue(undefined),
+        },
+      });
+      await expect(failingCache.clear()).rejects.toThrow("base clear failed");
+      expect(window.localStorage.getItem(MWA_AUTH_CACHE_KEY)).toBeNull();
+    } finally {
+      if (origUa) Object.defineProperty(window.navigator, "userAgent", origUa);
+      if (origSecure) Object.defineProperty(window, "isSecureContext", origSecure);
+    }
   });
 });
