@@ -1,4 +1,6 @@
 // @vitest-environment-options { "url": "https://veritas.zephyr110.com/" }
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   SolanaMobileWalletAdapter,
@@ -6,6 +8,12 @@ import {
 } from "@solana-mobile/wallet-adapter-mobile";
 import { Keypair } from "@solana/web3.js";
 import type { Adapter } from "@solana/wallet-adapter-base";
+import {
+  CLIENT_DIAG_ENDPOINT,
+  reportClientDiag,
+  reportClientDiagOnce,
+  scrubDiagSecrets,
+} from "./client-diag";
 import {
   MWA_AUTH_CACHE_KEY,
   MWA_LOOPBACK_CONFIRMED_KEY,
@@ -96,12 +104,17 @@ describe("Android Mobile Wallet Adapter (MWA) helpers", () => {
     expect(mwaChainForCluster("mainnet-beta")).toBe("solana:mainnet");
   });
 
-  it("uses the Veritas production identity and existing site favicon", () => {
+  it("uses the Veritas production identity and existing 512x512 PNG icon", () => {
     expect(VERITAS_MWA_IDENTITY).toEqual({
       name: "Veritas",
       uri: "https://veritas.zephyr110.com",
-      icon: "/favicon.svg",
+      icon: "/icon-512.png",
     });
+
+    const png = readFileSync(path.resolve(process.cwd(), "public/icon-512.png"));
+    expect(png.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+    expect(png.readUInt32BE(16)).toBe(512);
+    expect(png.readUInt32BE(20)).toBe(512);
   });
 
   it("returns an empty wallet list on desktop, iOS, and Android WebView (zero desktop change)", () => {
@@ -726,11 +739,11 @@ describe("Android Mobile Wallet Adapter (MWA) helpers", () => {
     }
   });
 
-  it("resolveMwaIdentity uses the active HTTPS origin and resolves icon to an absolute URL", () => {
+  it("resolveMwaIdentity uses the active HTTPS origin and resolves icon to the absolute PNG URL", () => {
     expect(resolveMwaIdentity()).toEqual({
       name: "Veritas",
       uri: "https://veritas.zephyr110.com",
-      icon: "https://veritas.zephyr110.com/favicon.svg",
+      icon: "https://veritas.zephyr110.com/icon-512.png",
     });
   });
 
@@ -1217,6 +1230,66 @@ describe("Android Mobile Wallet Adapter (MWA) helpers", () => {
     } finally {
       if (origUa) Object.defineProperty(window.navigator, "userAgent", origUa);
       if (origSecure) Object.defineProperty(window, "isSecureContext", origSecure);
+    }
+  });
+
+  it("reportClientDiag posts fire-and-forget diagnostics without auth_token leaks, deduplicates per error, and never throws", async () => {
+    const origFetch = window.fetch;
+    const calls: Array<{ url: unknown; init: RequestInit | undefined }> = [];
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url, init });
+      throw new Error("offline");
+    });
+
+    Object.defineProperty(window, "fetch", {
+      writable: true,
+      configurable: true,
+      value: fetchMock,
+    });
+
+    try {
+      expect(scrubDiagSecrets('tok=1 auth_token=topsecret123 "auth_token":"abc"')).toBe(
+        'tok=1 auth_token=[REDACTED] "auth_token":"[REDACTED]"'
+      );
+
+      const err = new Error("connect boom");
+      expect(() =>
+        reportClientDiagOnce(err, {
+          event: "connect_err",
+          action: "mwa.connect",
+          detail: "WalletConnectionError: failed | tok=1 auth_token=RAW_SECRET",
+        })
+      ).not.toThrow();
+      // Same error object must not fire a second POST
+      reportClientDiagOnce(err, {
+        event: "connect_err",
+        action: "wallet.adapter",
+        detail: "duplicate",
+      });
+      reportClientDiag({
+        event: "sign_ok",
+        action: "mwa.signTransaction",
+        detail: "chain=solana:devnet,tok=1",
+      });
+
+      expect(calls).toHaveLength(2);
+      expect(calls[0].url).toBe(CLIENT_DIAG_ENDPOINT);
+      expect(calls[0].init?.method).toBe("POST");
+      expect(calls[0].init?.keepalive).toBe(true);
+      const parsed0 = JSON.parse(String(calls[0].init?.body)) as Record<string, string>;
+      expect(parsed0.event).toBe("connect_err");
+      expect(parsed0.detail).toContain("tok=1");
+      expect(parsed0.detail).not.toContain("RAW_SECRET");
+      expect(parsed0.detail).toContain("auth_token=[REDACTED]");
+
+      const parsed1 = JSON.parse(String(calls[1].init?.body)) as Record<string, string>;
+      expect(parsed1.event).toBe("sign_ok");
+    } finally {
+      Object.defineProperty(window, "fetch", {
+        writable: true,
+        configurable: true,
+        value: origFetch,
+      });
     }
   });
 });

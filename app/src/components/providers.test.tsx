@@ -368,8 +368,18 @@ describe("ToastViewport and desktop wallet isolation", () => {
     }
   });
 
-  it("renders wallet errors strictly in the active language without mixing Chinese titles and raw English messages", async () => {
+  it("renders wallet connect errors in the active language while surfacing raw error/cause details like signing failures", async () => {
     const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const origFetch = window.fetch;
+    const diagCalls: Array<{ url: unknown; body: string }> = [];
+    Object.defineProperty(window, "fetch", {
+      writable: true,
+      configurable: true,
+      value: vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+        diagCalls.push({ url, body: String(init?.body ?? "") });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }),
+    });
     window.localStorage.setItem("veritas.locale", "zh");
     setLocale("zh");
 
@@ -382,7 +392,7 @@ describe("ToastViewport and desktop wallet isolation", () => {
 
       expect(navMock.lastOnError).not.toBeNull();
 
-      // 1. Known MWA error -> pure Chinese title + pure Chinese detail
+      // 1. Known MWA error -> localized Chinese title + localized detail + raw error diagnostics
       await act(async () => {
         navMock.lastOnError?.({
           name: "WalletConnectionError",
@@ -392,21 +402,31 @@ describe("ToastViewport and desktop wallet isolation", () => {
       let alerts = screen.getAllByRole("alert");
       expect(alerts[0]).toHaveTextContent("钱包错误。请重连后重试。");
       expect(alerts[0]).toHaveTextContent("与钱包的连接已中断，请重新发起连接或签名。");
-      expect(alerts[0]).not.toHaveTextContent("wallet session closed");
+      expect(alerts[0]).toHaveTextContent(
+        "[WalletConnectionError: The wallet session closed before a response was received.]"
+      );
 
-      // 2. Unrecognized raw English adapter error -> pure Chinese title ONLY, never leaks raw English
+      // 2. Unrecognized connect error with nested protocol cause -> Chinese title + full raw cause chain
+      const protoCause = Object.assign(new Error("authorization request failed"), {
+        name: "SolanaMobileWalletAdapterProtocolError",
+        code: -1,
+      });
       await act(async () => {
-        navMock.lastOnError?.({
-          name: "WalletConnectionError",
-          message: "Some internal English adapter failure 0x99",
-        });
+        navMock.lastOnError?.(
+          Object.assign(new Error("Some internal English adapter failure 0x99"), {
+            name: "WalletConnectionError",
+            error: new Error("authorization request failed", { cause: protoCause }),
+          })
+        );
       });
       alerts = screen.getAllByRole("alert");
       expect(alerts[1]).toHaveTextContent("钱包错误。请重连后重试。");
-      expect(alerts[1]).not.toHaveTextContent("Some internal English adapter failure");
+      expect(alerts[1]).toHaveTextContent("WalletConnectionError");
+      expect(alerts[1]).toHaveTextContent("SolanaMobileWalletAdapterProtocolError(code=-1)");
+      expect(alerts[1]).toHaveTextContent("authorization request failed");
       expect(consoleSpy).toHaveBeenCalled();
 
-      // 3. Switch to English -> pure English title + pure English detail (no Chinese)
+      // 3. Switch to English -> English title + English detail + raw error (no Chinese)
       await act(async () => {
         setLocale("en");
       });
@@ -420,9 +440,23 @@ describe("ToastViewport and desktop wallet isolation", () => {
       const enAlert = alerts[alerts.length - 1];
       expect(enAlert).toHaveTextContent("Wallet error. Reconnect and retry.");
       expect(enAlert).toHaveTextContent("Wallet authorization was declined.");
+      expect(enAlert).toHaveTextContent("[WalletConnectionError: authorization request declined]");
       expect(enAlert.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+
+      // Fire-and-forget client-diag POSTs recorded the connect_err events
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const diagPosts = diagCalls.filter((c) => c.url === "/api/client-diag");
+      expect(diagPosts.length).toBeGreaterThanOrEqual(3);
+      expect(diagPosts[1].body).toContain("SolanaMobileWalletAdapterProtocolError(code=-1)");
     } finally {
       window.localStorage.removeItem("veritas.locale");
+      Object.defineProperty(window, "fetch", {
+        writable: true,
+        configurable: true,
+        value: origFetch,
+      });
     }
   });
 

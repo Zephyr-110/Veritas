@@ -9,12 +9,14 @@ import {
 } from "@solana-mobile/wallet-adapter-mobile";
 import { PublicKey, type Connection, type SendOptions, type Transaction, type VersionedTransaction } from "@solana/web3.js";
 import { t } from "@/i18n/store";
+import { reportClientDiag, reportClientDiagOnce } from "@/lib/client-diag";
+import { formatRawSigningError, parseTxError } from "@/lib/errors";
 import type { ClusterName } from "@/lib/types";
 
 export const VERITAS_MWA_IDENTITY = {
   name: "Veritas",
   uri: "https://veritas.zephyr110.com",
-  icon: "/favicon.svg",
+  icon: "/icon-512.png",
 } as const;
 
 export const MWA_AUTH_CACHE_KEY = "SolanaMobileWalletAdapterDefaultAuthorizationCache";
@@ -1404,6 +1406,7 @@ function hardenMwaAdapter(
   inFlightAborts: Set<(errOrFactory: Error | ((ctx: MwaGuardContext) => Error)) => void>,
   setExplicitDisconnect: (active: boolean) => void,
   clearAuthorizationCache: () => Promise<void>,
+  getDiagMeta: () => string,
   txGuardOpts?: MwaTxGuardOptions
 ): void {
   const registerAbort = (
@@ -1420,21 +1423,72 @@ function hardenMwaAdapter(
     ...txGuardOpts,
   };
 
+  const origConnect = adapter.connect.bind(adapter);
+  adapter.connect = async () => {
+    try {
+      await origConnect();
+      reportClientDiag({
+        event: "connect_ok",
+        action: "mwa.connect",
+        detail: getDiagMeta(),
+      });
+    } catch (err) {
+      const raw = formatRawSigningError(err);
+      const meta = getDiagMeta();
+      reportClientDiagOnce(err, {
+        event: "connect_err",
+        action: "mwa.connect",
+        classifiedAs: parseTxError(err),
+        detail: raw ? `${raw} | ${meta}` : meta,
+      });
+      throw err;
+    }
+  };
+
+  const wrapSign = <R>(action: string, run: () => Promise<R>): Promise<R> =>
+    run().then(
+      (res) => {
+        reportClientDiag({
+          event: "sign_ok",
+          action,
+          detail: getDiagMeta(),
+        });
+        return res;
+      },
+      (err) => {
+        if (!isUnsupportedSignTransactionErr(err)) {
+          const raw = formatRawSigningError(err);
+          const meta = getDiagMeta();
+          reportClientDiagOnce(err, {
+            event: "sign_err",
+            action,
+            classifiedAs: parseTxError(err),
+            detail: raw ? `${raw} | ${meta}` : meta,
+          });
+        }
+        throw err;
+      }
+    );
+
   const origSignTransaction = adapter.signTransaction.bind(adapter);
   adapter.signTransaction = (<T extends Transaction | VersionedTransaction>(tx: T) =>
-    runWithMwaTxGuard(() => origSignTransaction(tx), {
-      registerAbort,
-      canRelaunch,
-      opts: resolvedGuardOpts,
-    })) as typeof adapter.signTransaction;
+    wrapSign("mwa.signTransaction", () =>
+      runWithMwaTxGuard(() => origSignTransaction(tx), {
+        registerAbort,
+        canRelaunch,
+        opts: resolvedGuardOpts,
+      })
+    )) as typeof adapter.signTransaction;
 
   const origSignAllTransactions = adapter.signAllTransactions.bind(adapter);
   adapter.signAllTransactions = (<T extends Transaction | VersionedTransaction>(txs: T[]) =>
-    runWithMwaTxGuard(() => origSignAllTransactions(txs), {
-      registerAbort,
-      canRelaunch,
-      opts: resolvedGuardOpts,
-    })) as typeof adapter.signAllTransactions;
+    wrapSign("mwa.signAllTransactions", () =>
+      runWithMwaTxGuard(() => origSignAllTransactions(txs), {
+        registerAbort,
+        canRelaunch,
+        opts: resolvedGuardOpts,
+      })
+    )) as typeof adapter.signAllTransactions;
 
   const origSendTransaction = adapter.sendTransaction.bind(adapter);
   adapter.sendTransaction = (<T extends Transaction | VersionedTransaction>(
@@ -1442,13 +1496,15 @@ function hardenMwaAdapter(
     connection: Connection,
     options?: SendOptions
   ) =>
-    runWithMwaTxGuard(
-      async () => normalizeMwaSignature(await origSendTransaction(tx, connection, options)),
-      {
-        registerAbort,
-        canRelaunch,
-        opts: resolvedGuardOpts,
-      }
+    wrapSign("mwa.sendTransaction", () =>
+      runWithMwaTxGuard(
+        async () => normalizeMwaSignature(await origSendTransaction(tx, connection, options)),
+        {
+          registerAbort,
+          canRelaunch,
+          opts: resolvedGuardOpts,
+        }
+      )
     )) as typeof adapter.sendTransaction;
 
   const origDisconnect = adapter.disconnect.bind(adapter);
@@ -1621,9 +1677,12 @@ export function createAndroidWallets(
     },
   });
 
+  const appIdentity = resolveMwaIdentity();
+  const getDiagMeta = () => `${lastAuthMeta},icon=${appIdentity.icon}`;
+
   const adapter = new SolanaMobileWalletAdapter({
     addressSelector: createDefaultAddressSelector(),
-    appIdentity: resolveMwaIdentity(),
+    appIdentity,
     authorizationResultCache,
     chain,
     onWalletNotFound: createDefaultWalletNotFoundHandler(),
@@ -1636,7 +1695,8 @@ export function createAndroidWallets(
     (active) => {
       explicitDisconnectInProgress = active;
     },
-    () => authorizationResultCache.clear()
+    () => authorizationResultCache.clear(),
+    getDiagMeta
   );
 
   if (userAgent === undefined) {

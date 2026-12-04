@@ -32,7 +32,14 @@ import {
 import { explorerAccount, explorerTx, formatFixed, shorten } from "@/lib/format";
 import { deserializeMarket, type MarketsPageResponse } from "@/lib/market-dto";
 import type { MarketView } from "@/lib/markets";
-import { formatSigningErrorDetail, logTxErrorOnce } from "@/lib/errors";
+import { reportClientDiag, reportClientDiagOnce } from "@/lib/client-diag";
+import {
+  formatRawSigningError,
+  formatSigningErrorDetail,
+  isWalletSigningFailure,
+  logTxErrorOnce,
+  parseTxError,
+} from "@/lib/errors";
 import { markUserWalletSelect } from "@/lib/mwa";
 import { sendIxs, mustWallet, prefetchLatestBlockhash, type SendWalletLike } from "@/lib/send";
 import type { ClusterName } from "@/lib/types";
@@ -596,6 +603,12 @@ export function useTx() {
       bump();
       if (isMwaWallet) {
         void prefetchLatestBlockhash(connection, { force: true });
+      } else {
+        reportClientDiag({
+          event: "sign_ok",
+          action: opts?.action ?? label,
+          detail: `wallet=${wallet?.adapter?.name ?? "unknown"}`,
+        });
       }
       return sig;
     } catch (err) {
@@ -604,6 +617,14 @@ export function useTx() {
         retryToastId = null;
       }
       logTxErrorOnce(opts?.action ?? label, err);
+      if (isWalletSigningFailure(err)) {
+        reportClientDiagOnce(err, {
+          event: "sign_err",
+          action: opts?.action ?? label,
+          classifiedAs: parseTxError(err),
+          detail: formatRawSigningError(err),
+        });
+      }
       push("err", t("tx.failed", { label }), formatSigningErrorDetail(err, t), undefined, opts);
       return null;
     } finally {

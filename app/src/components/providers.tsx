@@ -32,7 +32,13 @@ import { parsePubkey } from "@/lib/program";
 import { isMarketDetailPathname } from "@/lib/viewport";
 import type { AppSettings, ClusterName, ToastItem, ToastKind } from "@/lib/types";
 import { LocaleProvider, useT } from "@/i18n/provider";
-import { logTxErrorOnce, parseTxError } from "@/lib/errors";
+import { reportClientDiagOnce } from "@/lib/client-diag";
+import {
+  formatRawSigningError,
+  formatWalletErrorDetail,
+  logTxErrorOnce,
+  parseTxError,
+} from "@/lib/errors";
 import { hasKey } from "@/i18n/store";
 import { markTxRefresh } from "@/hooks/use-markets";
 import { GuestSessionProvider } from "./guest-session";
@@ -485,9 +491,16 @@ function SettingsInner({ children }: { children: ReactNode }) {
         return;
       }
       logTxErrorOnce("wallet.adapter", err);
-      const key = parseTxError(err);
-      const detail = key === "errors.txFailed" ? undefined : key;
+      const detail = formatWalletErrorDetail(err, t);
       pushToast?.("err", t("errors.wallet"), detail);
+      queueMicrotask(() => {
+        reportClientDiagOnce(err, {
+          event: "connect_err",
+          action: "wallet.adapter",
+          classifiedAs: parseTxError(err),
+          detail: formatRawSigningError(err),
+        });
+      });
     },
     [pushToast, t]
   );

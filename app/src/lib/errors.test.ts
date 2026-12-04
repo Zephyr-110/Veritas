@@ -4,6 +4,7 @@ import {
   extractErrorCauseChain,
   formatRawSigningError,
   formatSigningErrorDetail,
+  formatWalletErrorDetail,
   isBlockhashExpiredError,
   isWalletSigningFailure,
   logTxError,
@@ -298,6 +299,24 @@ describe("errors", () => {
       cyclic.cause = cyclic;
       expect(extractErrorCauseChain(cyclic)).toHaveLength(1);
       expect(formatRawSigningError(cyclic)).toContain("SolanaMobileWalletAdapterError");
+
+      // formatWalletErrorDetail exposes full raw cause chain on connect failures too
+      const connErr = Object.assign(new Error("authorization request failed"), {
+        name: "WalletConnectionError",
+        error: new Error("authorization request failed", { cause: protocolErr }),
+      });
+      const connDetail = formatWalletErrorDetail(connErr);
+      expect(connDetail).toContain("WalletConnectionError");
+      expect(connDetail).toContain("SolanaMobileWalletAdapterProtocolError(code=-1)");
+      expect(connDetail).toContain("auth_token not valid for identity");
+
+      // Unrecognized wallet connect errors still surface raw details instead of undefined
+      const unknownConn = Object.assign(new Error("opaque connect failure"), {
+        name: "WalletConnectionError",
+      });
+      expect(formatWalletErrorDetail(unknownConn)).toBe(
+        "[WalletConnectionError: opaque connect failure]"
+      );
     });
   });
 });

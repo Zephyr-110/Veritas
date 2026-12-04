@@ -376,6 +376,23 @@ export function formatSigningErrorDetail(
   return raw ? `${localized} [${raw}]` : localized;
 }
 
+/**
+ * Formats a toast detail string for wallet adapter / connection failures with the same
+ * raw error chain disclosure (`name`, `code`, `message`, `cause`) as signing failures.
+ */
+export function formatWalletErrorDetail(
+  err: unknown,
+  translate: (key: string) => string = t
+): string | undefined {
+  const key = parseTxError(err);
+  const raw = formatRawSigningError(err);
+  if (key === "errors.txFailed") {
+    return raw ? `[${raw}]` : undefined;
+  }
+  const localized = hasKey(key) ? translate(key) : translate("errors.txFailed");
+  return raw ? `${localized} [${raw}]` : localized;
+}
+
 export function localizeError(raw: string | null | undefined): string {
   if (!raw) return t("errors.txFailed");
   if (hasKey(raw)) return t(raw);
