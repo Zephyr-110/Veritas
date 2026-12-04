@@ -32,6 +32,7 @@ import {
   installAndroidLoopbackFetchCompat,
   isAndroidBrowser,
   isAndroidWebView,
+  isKnownOtherMwaWalletUriBase,
   isPhantomMwaReauthRejectedError,
   isPhantomMwaUriBase,
   isSolanaMobileWebShell,
@@ -1297,7 +1298,7 @@ describe("Android Mobile Wallet Adapter (MWA) helpers", () => {
     }
   });
 
-  it("identifies Phantom MWA reauth code=-1 failures exclusively and builds Phantom browse URLs accurately", () => {
+  it("identifies MWA reauth code=-1 failures unless uriBase explicitly targets another known wallet and builds Phantom browse URLs accurately", () => {
     expect(isPhantomMwaUriBase("https://phantom.app/ul/v1/")).toBe(true);
     expect(isPhantomMwaUriBase("https://www.phantom.app/ul/v1")).toBe(true);
     expect(isPhantomMwaUriBase("https://phantom.com/ul/v1/")).toBe(true);
@@ -1309,6 +1310,22 @@ describe("Android Mobile Wallet Adapter (MWA) helpers", () => {
     expect(isPhantomMwaUriBase("none")).toBe(false);
     expect(isPhantomMwaUriBase("")).toBe(false);
     expect(isPhantomMwaUriBase(null)).toBe(false);
+
+    expect(isKnownOtherMwaWalletUriBase("https://solflare.com/ul/v1/")).toBe(true);
+    expect(isKnownOtherMwaWalletUriBase("https://www.solflare.com/ul/v1")).toBe(true);
+    expect(isKnownOtherMwaWalletUriBase("solflare.com")).toBe(true);
+    expect(isKnownOtherMwaWalletUriBase("solflare.com:443")).toBe(true);
+    expect(isKnownOtherMwaWalletUriBase("solflare://v1")).toBe(true);
+    expect(isKnownOtherMwaWalletUriBase("https://backpack.app/ul/v1/")).toBe(true);
+    expect(isKnownOtherMwaWalletUriBase("okx.com")).toBe(true);
+    expect(isKnownOtherMwaWalletUriBase("https://evilsolflare.com/ul/v1/")).toBe(false);
+    expect(isKnownOtherMwaWalletUriBase("https://phantom.app/ul/v1/")).toBe(false);
+    expect(isKnownOtherMwaWalletUriBase("phantom.app")).toBe(false);
+    expect(isKnownOtherMwaWalletUriBase("https://unknown-wallet.example/ul/v1/")).toBe(false);
+    expect(isKnownOtherMwaWalletUriBase("none")).toBe(false);
+    expect(isKnownOtherMwaWalletUriBase("invalid")).toBe(false);
+    expect(isKnownOtherMwaWalletUriBase("")).toBe(false);
+    expect(isKnownOtherMwaWalletUriBase(null)).toBe(false);
 
     const targetUrl = "https://veritas.zephyr110.com/markets/4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T?side=yes";
     expect(buildPhantomBrowseUrl(targetUrl)).toBe(
@@ -1348,21 +1365,14 @@ describe("Android Mobile Wallet Adapter (MWA) helpers", () => {
     });
     expect(isPhantomMwaReauthRejectedError(wrappedPhantomReauth)).toBe(true);
 
-    // Solflare MWA + MwaReauthClearedError + code=-1 -> FALSE
-    const solflareReauth = new MwaReauthClearedError(
-      "reauth failed (chain=solana:devnet,uriBase=solflare.com,tok=1) (ERROR_REAUTH_CLEARED)",
-      { cause: protoMinusOne, walletUriBase: "https://solflare.com/ul/v1/" }
-    );
-    expect(isPhantomMwaReauthRejectedError(solflareReauth)).toBe(false);
-
-    // Unknown/missing uriBase -> FALSE
-    const unknownUriReauth = new MwaReauthClearedError(
-      "reauth failed (chain=solana:devnet,uriBase=none,tok=1) (ERROR_REAUTH_CLEARED)",
+    // Unknown uriBase domain + MwaReauthClearedError + code=-1 -> TRUE (does not exclude unknown wallets)
+    const unknownDomainReauth = new MwaReauthClearedError(
+      "reauth failed (chain=solana:devnet,uriBase=unknown-wallet.example,tok=1) (ERROR_REAUTH_CLEARED)",
       { cause: protoMinusOne }
     );
-    expect(isPhantomMwaReauthRejectedError(unknownUriReauth)).toBe(false);
+    expect(isPhantomMwaReauthRejectedError(unknownDomainReauth)).toBe(true);
 
-    // Phantom MWA + MwaReauthClearedError WITHOUT code=-1 -> FALSE
+    // MwaReauthClearedError WITHOUT code=-1 -> FALSE
     const phantomReauthNoCause = new MwaReauthClearedError(
       "reauth failed (chain=solana:devnet,uriBase=phantom.app,tok=1) (ERROR_REAUTH_CLEARED)",
       { walletUriBase: "https://phantom.app/ul/v1/" }
@@ -1389,5 +1399,71 @@ describe("Android Mobile Wallet Adapter (MWA) helpers", () => {
     expect(isPhantomMwaReauthRejectedError(genericSignErr, { walletUriBase: "https://phantom.app/ul/v1/" })).toBe(
       false
     );
+  });
+
+  it("regression: matches real-device MWA reauth code=-1 error with uriBase=none and no walletUriBase property", () => {
+    const protoMinusOne = Object.assign(new Error("authorization request failed"), {
+      name: "SolanaMobileWalletAdapterProtocolError",
+      code: -1,
+    });
+
+    // Exact production shape seen in Android Chrome + Phantom client-diag.jsonl logs:
+    // authorization cache never carries wallet_uri_base -> diag has uriBase=none, error has no walletUriBase prop.
+    const realDeviceErr = new MwaReauthClearedError(
+      "reauth failed (elapsed=1543ms,leave=1,hide=1,chain=solana:devnet,uriBase=none,tok=1,signTx=1,sendTx=1,ws=1/1/2/0/1000:clean) (ERROR_REAUTH_CLEARED)",
+      { cause: protoMinusOne }
+    );
+    expect("walletUriBase" in realDeviceErr).toBe(false);
+    expect(extractMwaUriBaseFromError(realDeviceErr)).toBeNull();
+    expect(isPhantomMwaReauthRejectedError(realDeviceErr)).toBe(true);
+
+    // Wrapped inside WalletSendTransactionError as emitted by wallet-adapter-react
+    const wrappedRealDeviceErr = Object.assign(new Error("reauth failed"), {
+      name: "WalletSendTransactionError",
+      error: realDeviceErr,
+    });
+    expect("walletUriBase" in wrappedRealDeviceErr).toBe(false);
+    expect(isPhantomMwaReauthRejectedError(wrappedRealDeviceErr)).toBe(true);
+  });
+
+  it("regression: returns false when uriBase explicitly identifies Solflare or another known non-Phantom wallet", () => {
+    const protoMinusOne = Object.assign(new Error("authorization request failed"), {
+      name: "SolanaMobileWalletAdapterProtocolError",
+      code: -1,
+    });
+
+    // Explicit walletUriBase property pointing to Solflare -> FALSE
+    const solflareByProp = new MwaReauthClearedError(
+      "reauth failed (chain=solana:devnet,uriBase=solflare.com,tok=1) (ERROR_REAUTH_CLEARED)",
+      { cause: protoMinusOne, walletUriBase: "https://solflare.com/ul/v1/" }
+    );
+    expect(isPhantomMwaReauthRejectedError(solflareByProp)).toBe(false);
+
+    // Diagnostic text only (no walletUriBase property) with uriBase=solflare.com -> FALSE
+    const solflareByDiag = new MwaReauthClearedError(
+      "reauth failed (elapsed=1512ms,leave=1,hide=1,chain=solana:devnet,uriBase=solflare.com,tok=1) (ERROR_REAUTH_CLEARED)",
+      { cause: protoMinusOne }
+    );
+    expect("walletUriBase" in solflareByDiag).toBe(false);
+    expect(isPhantomMwaReauthRejectedError(solflareByDiag)).toBe(false);
+
+    // Explicit Solflare URI scheme or explicit opts override -> FALSE
+    expect(
+      isPhantomMwaReauthRejectedError(
+        new MwaReauthClearedError(
+          "reauth failed (chain=solana:devnet,uriBase=solflare://v1,tok=1) (ERROR_REAUTH_CLEARED)",
+          { cause: protoMinusOne }
+        )
+      )
+    ).toBe(false);
+    expect(
+      isPhantomMwaReauthRejectedError(
+        new MwaReauthClearedError(
+          "reauth failed (chain=solana:devnet,uriBase=none,tok=1) (ERROR_REAUTH_CLEARED)",
+          { cause: protoMinusOne }
+        ),
+        { walletUriBase: "https://solflare.com/ul/v1/" }
+      )
+    ).toBe(false);
   });
 });

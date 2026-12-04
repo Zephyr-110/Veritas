@@ -465,7 +465,7 @@ describe("ui primitives", () => {
     await waitFor(() => expect(screen.queryByTestId("sandbox-quick-jump")).toBeNull());
   });
 
-  it("useTx 仅在 MWA Phantom 续签被拒（MwaReauthClearedError + 上游 code=-1）时附带出路引导，其他钱包与错误不变", async () => {
+  it("useTx 在 MWA 续签被拒（MwaReauthClearedError + 上游 code=-1 且 uriBase 未明确指向其他已知钱包）时附带出路引导，Solflare 与其他错误不变", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const signerPk = new PublicKey(Buffer.alloc(32, 7));
     const dummyIx = new TransactionInstruction({
@@ -491,16 +491,16 @@ describe("ui primitives", () => {
       code: -1,
     });
 
-    // 1. MWA + Phantom + MwaReauthClearedError + upstream code=-1 -> attaches phantom-mwa-reauth recovery
+    // 1. Real-device MWA error (uriBase=none, NO walletUriBase prop) + upstream code=-1 -> attaches recovery
     walletState.publicKey = signerPk;
     walletState.connected = true;
     walletState.wallet = { adapter: { name: SolanaMobileWalletAdapterWalletName } };
-    walletState.sendTransaction = vi.fn().mockRejectedValue(
-      new MwaReauthClearedError(
-        "reauth failed (chain=solana:devnet,uriBase=phantom.app,tok=1) (ERROR_REAUTH_CLEARED)",
-        { cause: protoMinusOne, walletUriBase: "https://phantom.app/ul/v1/" }
-      )
+    const realDeviceErr = new MwaReauthClearedError(
+      "reauth failed (elapsed=1543ms,leave=1,hide=1,chain=solana:devnet,uriBase=none,tok=1,signTx=1,sendTx=1) (ERROR_REAUTH_CLEARED)",
+      { cause: protoMinusOne }
     );
+    expect("walletUriBase" in realDeviceErr).toBe(false);
+    walletState.sendTransaction = vi.fn().mockRejectedValue(realDeviceErr);
 
     const { rerender } = render(
       <LocaleProvider>
@@ -518,12 +518,12 @@ describe("ui primitives", () => {
       cluster: "devnet",
     });
 
-    // 2. MWA + Solflare + MwaReauthClearedError + code=-1 -> NO recovery
+    // 2. MWA + explicit Solflare uriBase + MwaReauthClearedError + code=-1 -> NO recovery
     toastMocks.push.mockReset();
     walletState.sendTransaction = vi.fn().mockRejectedValue(
       new MwaReauthClearedError(
         "reauth failed (chain=solana:devnet,uriBase=solflare.com,tok=1) (ERROR_REAUTH_CLEARED)",
-        { cause: protoMinusOne, walletUriBase: "https://solflare.com/ul/v1/" }
+        { cause: protoMinusOne }
       )
     );
     rerender(
@@ -535,7 +535,7 @@ describe("ui primitives", () => {
     await waitFor(() => expect(toastMocks.push).toHaveBeenCalledTimes(1));
     expect(toastMocks.push.mock.calls[0][4]?.recovery).toBeUndefined();
 
-    // 3. MWA + Phantom + user rejected -> NO recovery
+    // 3. MWA + user rejected -> NO recovery
     toastMocks.push.mockReset();
     walletState.sendTransaction = vi.fn().mockRejectedValue(new Error("User rejected the request."));
     rerender(
@@ -552,8 +552,8 @@ describe("ui primitives", () => {
     walletState.wallet = { adapter: { name: "Phantom" } };
     walletState.sendTransaction = vi.fn().mockRejectedValue(
       new MwaReauthClearedError(
-        "reauth failed (uriBase=phantom.app) (ERROR_REAUTH_CLEARED)",
-        { cause: protoMinusOne, walletUriBase: "https://phantom.app/ul/v1/" }
+        "reauth failed (uriBase=none) (ERROR_REAUTH_CLEARED)",
+        { cause: protoMinusOne }
       )
     );
     rerender(

@@ -832,6 +832,8 @@
     "relaunchTitle": "未能拉起钱包",
     "relaunchBody": "浏览器未能自动唤起手机钱包应用，请点击下方按钮重新拉起钱包签名。",
     "relaunchAction": "重新拉起钱包",
+    "reauthRejectedTitle": "钱包拒绝了会话续签",
+    "reauthRejectedOptions": "可尝试以下方式继续：",
     "phantomOpenInApp": "在 Phantom 中打开本站",
     "phantomDeeplinkConnect": "改用深度链接连接 Phantom",
     "phantomDeeplinkWallet": "Phantom（深度链接）",

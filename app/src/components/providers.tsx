@@ -942,7 +942,14 @@ function ToastViewport({
           {item.recovery?.kind === "phantom-mwa-reauth" ? (
             <div className="flex flex-col gap-2.5">
               <div className="flex items-start justify-between gap-2">
-                <div className="font-medium">{item.title}</div>
+                <div className="min-w-0">
+                  <div className="font-medium" data-testid="mwa-reauth-guidance-title">
+                    {t("mwa.reauthRejectedTitle")}
+                  </div>
+                  {item.title && item.title !== t("mwa.reauthRejectedTitle") ? (
+                    <div className="mt-0.5 text-xs text-[var(--ink-2)]">{item.title}</div>
+                  ) : null}
+                </div>
                 <button
                   type="button"
                   aria-label={t("common.close")}
@@ -952,6 +959,12 @@ function ToastViewport({
                   <X className="h-3.5 w-3.5" aria-hidden />
                 </button>
               </div>
+              <p
+                data-testid="mwa-reauth-guidance-options"
+                className="text-xs leading-relaxed text-[var(--ink-2)]"
+              >
+                {t("mwa.reauthRejectedOptions")}
+              </p>
               <a
                 href={item.recovery.browseUrl}
                 rel="noopener noreferrer"

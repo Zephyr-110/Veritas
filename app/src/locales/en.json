@@ -832,6 +832,8 @@
     "relaunchTitle": "Wallet did not open",
     "relaunchBody": "The browser did not open your mobile wallet app. Tap below to launch it directly and sign.",
     "relaunchAction": "Open wallet",
+    "reauthRejectedTitle": "Wallet rejected session renewal",
+    "reauthRejectedOptions": "Try one of the following options to continue:",
     "phantomOpenInApp": "Open this site in Phantom",
     "phantomDeeplinkConnect": "Connect Phantom via Deep Link",
     "phantomDeeplinkWallet": "Phantom (Deep Link)",

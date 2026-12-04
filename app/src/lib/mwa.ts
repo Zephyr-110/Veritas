@@ -95,6 +95,70 @@ export function isPhantomMwaUriBase(uriBase?: string | null): boolean {
   }
 }
 
+const KNOWN_OTHER_MWA_WALLET_PROTOCOLS = new Set([
+  "solflare:",
+  "backpack:",
+  "okx:",
+  "glow:",
+  "trust:",
+  "cbwallet:",
+  "bitkeep:",
+  "exodus:",
+  "coin98:",
+  "magiceden:",
+]);
+
+const KNOWN_OTHER_MWA_WALLET_DOMAINS = [
+  "solflare.com",
+  "backpack.app",
+  "backpack.exchange",
+  "okx.com",
+  "okex.com",
+  "glow.app",
+  "trustwallet.com",
+  "coinbase.com",
+  "bitget.com",
+  "bitkeep.com",
+  "exodus.com",
+  "coin98.com",
+  "jup.ag",
+  "magiceden.io",
+  "solanamobile.com",
+] as const;
+
+function matchesDomain(host: string, domain: string): boolean {
+  return host === domain || host.endsWith(`.${domain}`);
+}
+
+export function isKnownOtherMwaWalletUriBase(uriBase?: string | null): boolean {
+  if (!uriBase || typeof uriBase !== "string") return false;
+  const trimmed = uriBase.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  if (lower === "none" || lower === "invalid") return false;
+  if (isPhantomMwaUriBase(trimmed)) return false;
+
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const protocol = parsed.protocol.toLowerCase();
+      if (KNOWN_OTHER_MWA_WALLET_PROTOCOLS.has(protocol)) return true;
+      const host = parsed.hostname.toLowerCase();
+      return KNOWN_OTHER_MWA_WALLET_DOMAINS.some((domain) => matchesDomain(host, domain));
+    } catch {
+      return false;
+    }
+  }
+
+  for (const proto of KNOWN_OTHER_MWA_WALLET_PROTOCOLS) {
+    if (lower.startsWith(proto)) return true;
+  }
+
+  const bareHost = lower.split(/[/?#:]/, 1)[0];
+  if (!bareHost) return false;
+  return KNOWN_OTHER_MWA_WALLET_DOMAINS.some((domain) => matchesDomain(bareHost, domain));
+}
+
 export function extractMwaUriBaseFromError(err: unknown): string | null {
   const seen = new WeakSet<object>();
   const walkObj = (node: unknown, depth: number): string | null => {
@@ -148,7 +212,7 @@ export function isPhantomMwaReauthRejectedError(
     opts && opts.walletUriBase !== undefined
       ? opts.walletUriBase
       : extractMwaUriBaseFromError(err);
-  return isPhantomMwaUriBase(uriBase);
+  return !isKnownOtherMwaWalletUriBase(uriBase);
 }
 
 export function buildPhantomBrowseUrl(

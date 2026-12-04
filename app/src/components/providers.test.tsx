@@ -558,11 +558,11 @@ describe("ToastViewport and desktop wallet isolation", () => {
     expect(rendersAfterMount).toBe(1);
   });
 
-  it("renders Phantom MWA reauth recovery guidance with browse link, Solflare hint, and raw error while leaving regular error toasts untouched", async () => {
+  it("renders MWA reauth recovery guidance with factual bilingual title, three recovery options, and raw error while leaving regular error toasts untouched", async () => {
     const browseUrl =
       "https://phantom.app/ul/browse/https%3A%2F%2Fveritas.zephyr110.com%2Fmarkets%2Fabc?ref=https://veritas.zephyr110.com";
     const rawDetail =
-      "钱包会话已过期或签名前重授权失败，请重新连接后重试。 [MwaReauthClearedError(code=ERROR_REAUTH_CLEARED): reauth failed (uriBase=phantom.app) <- SolanaMobileWalletAdapterProtocolError(code=-1): authorization request failed]";
+      "钱包会话已过期或签名前重授权失败，请重新连接后重试。 [MwaReauthClearedError(code=ERROR_REAUTH_CLEARED): reauth failed (uriBase=none) <- SolanaMobileWalletAdapterProtocolError(code=-1): authorization request failed]";
 
     function RecoveryProbe() {
       const { push } = useToasts();
@@ -605,6 +605,8 @@ describe("ToastViewport and desktop wallet isolation", () => {
     });
 
     const card = screen.getByTestId("phantom-mwa-reauth-guidance");
+    expect(screen.getByTestId("mwa-reauth-guidance-title")).toHaveTextContent("钱包拒绝了会话续签");
+    expect(screen.getByTestId("mwa-reauth-guidance-options")).toHaveTextContent("可尝试以下方式继续：");
     expect(card).toHaveTextContent("买入 YES失败");
     const openLink = screen.getByTestId("phantom-open-in-app-link");
     expect(openLink).toHaveTextContent("在 Phantom 中打开本站");
@@ -618,7 +620,23 @@ describe("ToastViewport and desktop wallet isolation", () => {
       "SolanaMobileWalletAdapterProtocolError(code=-1): authorization request failed"
     );
 
-    // Clicking "改用深度链接连接 Phantom" initiates deeplink connect redirect with explicit cluster=devnet
+    // Switching to English keeps factual wallet-neutral title & option copy consistent
+    await act(async () => {
+      setLocale("en");
+    });
+    expect(screen.getByTestId("mwa-reauth-guidance-title")).toHaveTextContent(
+      "Wallet rejected session renewal"
+    );
+    expect(screen.getByTestId("mwa-reauth-guidance-options")).toHaveTextContent(
+      "Try one of the following options to continue:"
+    );
+    expect(openLink).toHaveTextContent("Open this site in Phantom");
+    expect(deeplinkBtn).toHaveTextContent("Connect Phantom via Deep Link");
+    expect(screen.getByTestId("phantom-solflare-hint")).toHaveTextContent(
+      "You can also connect with Solflare instead (verified working for signing)."
+    );
+
+    // Clicking "Connect Phantom via Deep Link" initiates deeplink connect redirect with explicit cluster=devnet
     const navigated: string[] = [];
     setPhantomDeeplinkNavigator((u) => navigated.push(u));
     await act(async () => {
@@ -631,7 +649,7 @@ describe("ToastViewport and desktop wallet isolation", () => {
     expect(connectUrl.searchParams.get("app_url")).toBe("https://veritas.zephyr110.com");
     expect(screen.queryByTestId("phantom-mwa-reauth-guidance")).toBeNull();
 
-    // Regular error toast remains pure error without Phantom guidance controls
+    // Regular error toast remains pure error without guidance controls
     await act(async () => {
       screen.getByRole("button", { name: "push-normal-err" }).click();
     });
