@@ -596,7 +596,7 @@
     "title": "Veritas: a fast, permissionless prediction market",
     "sub": "Short-duration markets on crypto prices. Anyone can open one, anyone can trade. Settlement is decided jointly by the last signed report before expiry and the first one after it, with the ruling price taken from the first report after expiry — no intermediary decides the outcome.",
     "v1Title": "Open a market with just over 1 USDT",
-    "v1": "No listing review, no gatekeeper. Seed a market with a little over 1 USDT of collateral and it is live.",
+    "v1": "No listing review, no gatekeeper. Seed a market with a little over 1 USDT of collateral and it is live. (Solana account rent of roughly 0.015 SOL is locked at creation and refunded when the market's accounts close.)",
     "v2Title": "Trustless settlement by Chainlink",
     "v2": "Which side redeems is decided by the first signed Chainlink OCR2 report after expiry — verified directly on-chain, not by a person you have to trust.",
     "v3Title": "100% of fees go to makers",
