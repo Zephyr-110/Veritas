@@ -30,7 +30,7 @@ Protocol mechanics and on-chain constants are documented in the [root README](..
 
 ```text
 app/src/
-├── app/                   # Next.js App Router pages & API routes (/, /markets, /markets/[address], /m/[address], /create, /me, /help, /api/markets, /api/evidence/[address], /api/positions, /api/faucet, /api/faucet/sandbox, /api/sandbox/activate)
+├── app/                   # Next.js App Router pages & API routes (/, /markets, /markets/[address], /m/[address], /create, /me, /help, /api/markets, /api/evidence/[address], /api/positions, /api/faucet, /api/faucet/sandbox, /api/sandbox/activate, /api/client-diag)
 ├── components/            # TradeDesk, LpDesk, SettleDesk, RulingEvidence, MarketCard, MarketTable, PriceTape, mobile shells, UI primitives
 ├── hooks/                 # React Query & RPC hooks (useMarkets, useMarket, useFeeds, useProgram, useWalletBalance, useBalanceVisibility, useNow)
 ├── i18n/                  # Bilingual store, parity assertions, and LocaleProvider
