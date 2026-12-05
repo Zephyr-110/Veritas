@@ -26,7 +26,7 @@ import {
 } from "@/lib/constants";
 import { pickSandboxQuickMarket } from "@/lib/display";
 import { explorerAccount, formatFixed, shorten } from "@/lib/format";
-import { markUserWalletSelect } from "@/lib/mwa";
+import { isIosBrowser, markUserWalletSelect } from "@/lib/mwa";
 import { PHANTOM_DEEPLINK_WALLET_NAME } from "@/lib/phantom-deeplink";
 import { deserializeMarket, type MarketsPageResponse } from "@/lib/market-dto";
 import type { MarketView } from "@/lib/markets";
@@ -41,6 +41,7 @@ import {
   Button,
   CopyText,
   Field,
+  IosNoWalletGuidance,
   LangSwitch,
   StableText,
   TextInput,
@@ -236,6 +237,8 @@ function MobileWalletSheet() {
                 ))}
               </div>
             </div>
+          ) : isIosBrowser() ? (
+            <IosNoWalletGuidance />
           ) : (
             <div className="stack-3 border border-[var(--hair)] bg-[var(--seg-bg)] p-4">
               <div className="text-sm font-medium text-white">
@@ -294,7 +297,9 @@ function MobileFaucetSheet() {
   const { isReal, isSandbox, hasSavedKey, entering, locked, lastError, clearError, enterSandbox } =
     useGuestSession();
   const { bump } = useRefresh();
-  const [state, setState] = useState<"idle" | "busy" | "done" | "cooldown" | "unavailable">("idle");
+  const [state, setState] = useState<
+    "idle" | "busy" | "done" | "cooldown" | "solCap" | "unavailable"
+  >("idle");
   const clearErrorRef = useRef(clearError);
   clearErrorRef.current = clearError;
 
@@ -316,7 +321,13 @@ function MobileFaucetSheet() {
         bump();
       } else {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
-        setState(data.error === "cooldown" ? "cooldown" : "unavailable");
+        setState(
+          data.error === "cooldown"
+            ? "cooldown"
+            : data.error === "daily_sol_cap"
+              ? "solCap"
+              : "unavailable"
+        );
       }
     } catch {
       setState("unavailable");
@@ -328,9 +339,11 @@ function MobileFaucetSheet() {
       ? "help.q2Claimed"
       : state === "cooldown"
         ? "help.q2Cooldown"
-        : state === "unavailable"
-          ? "help.q2Unavailable"
-          : "help.q2Claim";
+        : state === "solCap"
+          ? "help.q2SolCap"
+          : state === "unavailable"
+            ? "help.q2Unavailable"
+            : "help.q2Claim";
 
   return (
     <MobileSheet
@@ -389,7 +402,7 @@ function MobileFaucetSheet() {
             <span className="font-medium text-white">
               <StableText k="nav.faucetUsdtTitle" />
             </span>
-            <span className="num shrink-0 text-[11px] text-zinc-400">100 / 24h</span>
+            <span className="num shrink-0 text-[11px] text-zinc-400">1× / 24h</span>
           </div>
           <p className="text-xs leading-relaxed text-zinc-400">
             <StableText k="nav.faucetUsdtDesc" block />

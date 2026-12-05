@@ -8,7 +8,9 @@ import { useRefresh } from "./providers";
 export function FaucetClaimButton({ className = "h-9 px-4 text-sm" }: { className?: string }) {
   const { publicKey } = useWallet();
   const { bump } = useRefresh();
-  const [state, setState] = useState<"idle" | "busy" | "done" | "cooldown" | "unavailable">("idle");
+  const [state, setState] = useState<
+    "idle" | "busy" | "done" | "cooldown" | "solCap" | "unavailable"
+  >("idle");
   const claim = async () => {
     if (!publicKey) return;
     setState("busy");
@@ -24,7 +26,13 @@ export function FaucetClaimButton({ className = "h-9 px-4 text-sm" }: { classNam
       } else {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         if (data.error) console.warn("Faucet", data.error);
-        setState(data.error === "cooldown" ? "cooldown" : "unavailable");
+        setState(
+          data.error === "cooldown"
+            ? "cooldown"
+            : data.error === "daily_sol_cap"
+              ? "solCap"
+              : "unavailable"
+        );
       }
     } catch {
       setState("unavailable");
@@ -35,9 +43,11 @@ export function FaucetClaimButton({ className = "h-9 px-4 text-sm" }: { classNam
       ? "help.q2Claimed"
       : state === "cooldown"
         ? "help.q2Cooldown"
-        : state === "unavailable"
-          ? "help.q2Unavailable"
-          : "help.q2Claim";
+        : state === "solCap"
+          ? "help.q2SolCap"
+          : state === "unavailable"
+            ? "help.q2Unavailable"
+            : "help.q2Claim";
   return (
     <Button
       type="button"

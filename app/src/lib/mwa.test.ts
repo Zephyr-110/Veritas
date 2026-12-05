@@ -23,6 +23,7 @@ import {
   WALLET_NAME_STORAGE_KEY,
   autoConnectMobileWallet,
   buildPhantomBrowseUrl,
+  buildSolflareBrowseUrl,
   captureNextMicrotaskErrorCause,
   createAndroidWallets,
   createResilientMwaAuthorizationCache,
@@ -32,6 +33,7 @@ import {
   installAndroidLoopbackFetchCompat,
   isAndroidBrowser,
   isAndroidWebView,
+  isIosBrowser,
   isKnownOtherMwaWalletUriBase,
   isPhantomMwaReauthRejectedError,
   isPhantomMwaUriBase,
@@ -1465,5 +1467,32 @@ describe("Android Mobile Wallet Adapter (MWA) helpers", () => {
         { walletUriBase: "https://solflare.com/ul/v1/" }
       )
     ).toBe(false);
+  });
+
+  it("detects iOS / iPadOS browsers cleanly and builds Solflare browse deeplink URLs", () => {
+    const ipadClassicUa =
+      "Mozilla/5.0 (iPad; CPU OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1";
+    const iosChromeUa =
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1";
+
+    expect(isIosBrowser(IOS_SAFARI_UA, 5)).toBe(true);
+    expect(isIosBrowser(ipadClassicUa, 5)).toBe(true);
+    expect(isIosBrowser(iosChromeUa, 5)).toBe(true);
+    expect(isIosBrowser(MAC_SAFARI_UA, 5)).toBe(true); // iPadOS desktop-mode Safari
+
+    expect(isIosBrowser(MAC_SAFARI_UA, 0)).toBe(false);
+    expect(isIosBrowser(DESKTOP_CHROME_UA, 0)).toBe(false);
+    expect(isIosBrowser(ANDROID_CHROME_UA, 5)).toBe(false);
+    expect(isIosBrowser(ANDROID_WEBVIEW_UA, 5)).toBe(false);
+    expect(isIosBrowser("", 0)).toBe(false);
+    expect(isIosBrowser(null, 0)).toBe(false);
+
+    const targetUrl = "https://veritas.zephyr110.com/markets/abc?side=no";
+    expect(buildSolflareBrowseUrl(targetUrl)).toBe(
+      `https://solflare.com/ul/v1/browse/${encodeURIComponent(targetUrl)}?ref=${encodeURIComponent("https://veritas.zephyr110.com")}`
+    );
+    expect(buildSolflareBrowseUrl()).toBe(
+      `https://solflare.com/ul/v1/browse/${encodeURIComponent("https://veritas.zephyr110.com/")}?ref=${encodeURIComponent("https://veritas.zephyr110.com")}`
+    );
   });
 });

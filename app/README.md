@@ -23,7 +23,7 @@ Protocol mechanics and on-chain constants are documented in the [root README](..
 - **Zero-Shift Bilingual UI (`EN` / `中文`)**: `StableText` overlays the active and reserve translations in a `1×1` CSS Grid cell so switching languages never shifts surrounding layout or numerals.
 - **Dual-Track Devnet Faucets & Reference Charts**:
   - `POST /api/faucet/sandbox` powers the zero-wallet **Sandbox Account (Devnet)** flow, generating a browser keypair and automatically topping it up to **0.04 SOL + 30 test USDT** when `SANDBOX_FAUCET_KEYPAIR_PATH` / `FAUCET_KEYPAIR_PATH` is configured.
-  - `POST /api/faucet` serves connected real Devnet wallets with **100 test USDT per 24h** when `FAUCET_KEYPAIR_PATH` is configured.
+  - `POST /api/faucet` serves connected real Devnet wallets with **100 test USDT + a SOL gas top-up to 0.04 SOL per 24h** (reusing the sandbox's `0.04 SOL` target and `2 SOL/day` global SOL cap; wallets already at `≥0.04 SOL` receive USDT only) when `FAUCET_KEYPAIR_PATH` is configured.
   - `/chart/products/:productId/candles` proxies Coinbase Exchange candles (`next.config.js` rewrite) for visual reference only — settlement always uses signed Chainlink OCR2 reports.
 
 ### Directory Layout
@@ -54,7 +54,7 @@ npm run dev
 Open [http://localhost:3000](http://localhost:3000):
 
 1. **Quickest path (no wallet needed)**: Click **Open Sandbox Account (Devnet)** (or open **Test Funds** in the header) to automatically top up a browser Devnet keypair to **0.04 SOL + 30 test USDT** for trading and redemption.
-2. **Real wallet path (needed for market creation & LP)**: Switch your Solana wallet (e.g. Phantom) to **Devnet**, confirm the header cluster shows `devnet`, then open **Test Funds** in the top-right header to claim **100 test USDT** (once every 24h) and Devnet SOL from the official faucet.
+2. **Real wallet path (needed for market creation & LP)**: Switch your Solana wallet (Solflare recommended on mobile; Solflare or Phantom on desktop) to **Devnet**, confirm the header cluster shows `devnet`, then open **Test Funds** in the top-right header to claim **100 test USDT + a gas top-up up to 0.04 SOL** in one combined claim (once every 24h; wallets already at `≥0.04 SOL` receive USDT only, and the official Solana faucet stays linked if you need extra SOL).
 3. Trade an active market, provide LP, or open a new market on any of the 6 whitelisted Chainlink feeds (`BTC/USD`, `ETH/USD`, `SOL/USD`, `LINK/USD`, `USDC/USD`, `USDT/USD`).
 
 ---
@@ -71,7 +71,7 @@ npm run test:coverage      # Run all suites with v8 coverage report & threshold 
 npm run test:watch         # Watch mode for local development
 ```
 
-### Coverage Overview (527 Tests + 4 Opt-In Devnet Checks; plus 6 `scripts/` `node --test` Suites / 63 Tests)
+### Coverage Overview (584 Tests + 4 Opt-In Devnet Checks; plus 6 `scripts/` `node --test` Suites / 63 Tests)
 
 | Area | What Is Verified |
 | :--- | :--- |
@@ -119,5 +119,5 @@ npm run gen-idl            # from app/ (or node app/scripts/gen-idl.js from repo
 | :--- | :--- |
 | RPC unreachable | Confirm cluster/RPC in **Settings** matches your wallet network. |
 | Create fails with `Mint not found` | Set the correct Collateral Mint address in **Settings** (or Reset to Devnet defaults). |
-| Insufficient collateral on Devnet | Use **Sandbox Account** (auto top-up / **Refill** up to 0.04 SOL + 30 USDT), or connect a real wallet and claim 100 test USDT via **Test Funds** in the header. |
+| Insufficient collateral on Devnet | Use **Sandbox Account** (auto top-up / **Refill** up to 0.04 SOL + 30 USDT), or connect a real wallet and claim 100 test USDT + up to 0.04 SOL via **Test Funds** in the header. |
 | UI does not reflect a confirmed tx | Wait a few seconds for `confirmed` commitment or click **Refresh**. |

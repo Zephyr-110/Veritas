@@ -75,6 +75,7 @@ vi.mock("next/link", () => ({
   ),
 }));
 
+const { FaucetClaimButton } = await import("@/components/faucet-claim");
 const {
   Button,
   Card,
@@ -254,7 +255,7 @@ describe("ui primitives", () => {
     expect(document.documentElement.lang).toBe("zh-CN");
   });
 
-  it("WalletConnectModal 在无钱包插件时显示本地化安装引导，在有插件时可选择连接", async () => {
+  it("WalletConnectModal 在无钱包插件时显示本地化安装引导，在 iOS Safari 下显示应用内打开引导，在有插件时可选择连接", async () => {
     const { rerender } = render(
       <LocaleProvider>
         <WalletButton />
@@ -264,10 +265,61 @@ describe("ui primitives", () => {
     await userEvent.click(screen.getByRole("button", { name: /Connect wallet/i }));
     expect(screen.getByText(/No Solana wallet extension detected/i)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Install Phantom/i })).toBeInTheDocument();
+    expect(screen.queryByTestId("ios-no-wallet-guidance")).toBeNull();
     expect(screen.getByRole("link", { name: /Browse markets in read-only mode/i })).toHaveAttribute(
       "href",
       "/markets"
     );
+
+    // iOS Safari with no wallet available -> shows Phantom / Solflare browse deeplink guidance
+    const origUa = Object.getOwnPropertyDescriptor(window.navigator, "userAgent");
+    Object.defineProperty(window.navigator, "userAgent", {
+      configurable: true,
+      value:
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1",
+    });
+    try {
+      act(() => {
+        setLocale("zh");
+      });
+      rerender(
+        <LocaleProvider>
+          <WalletButton />
+          <WalletConnectModal />
+        </LocaleProvider>
+      );
+      const iosCard = screen.getByTestId("ios-no-wallet-guidance");
+      expect(iosCard).toHaveTextContent("请在 Phantom / Solflare 应用中打开本站");
+      const phantomLink = screen.getByTestId("ios-open-in-phantom-link");
+      expect(phantomLink).toHaveAttribute(
+        "href",
+        `https://phantom.app/ul/browse/${encodeURIComponent(window.location.href)}?ref=https://veritas.zephyr110.com`
+      );
+      const solflareLink = screen.getByTestId("ios-open-in-solflare-link");
+      expect(solflareLink).toHaveAttribute(
+        "href",
+        `https://solflare.com/ul/v1/browse/${encodeURIComponent(window.location.href)}?ref=${encodeURIComponent("https://veritas.zephyr110.com")}`
+      );
+      expect(screen.queryByText(/未检测到 Solana 钱包插件/)).toBeNull();
+
+      act(() => {
+        setLocale("en");
+      });
+      rerender(
+        <LocaleProvider>
+          <WalletButton />
+          <WalletConnectModal />
+        </LocaleProvider>
+      );
+      expect(screen.getByTestId("ios-no-wallet-guidance")).toHaveTextContent(
+        "Open this site in Phantom or Solflare"
+      );
+    } finally {
+      if (origUa) Object.defineProperty(window.navigator, "userAgent", origUa);
+      act(() => {
+        setLocale("en");
+      });
+    }
 
     walletState.wallets = [{ adapter: { name: "Phantom" }, readyState: "Installed" }];
     rerender(
@@ -280,9 +332,13 @@ describe("ui primitives", () => {
     expect(walletState.select).toHaveBeenCalledWith("Phantom");
   });
 
-  it("HeaderFaucet 未连接钱包时展示沙盒自动补币入口，连接钱包后隐藏沙盒入口并可领取 100 USDT", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+  it("HeaderFaucet 未连接钱包时展示沙盒自动补币入口，连接钱包后隐藏沙盒入口并展示 USDT+SOL 联合领取及上限错误态", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({ error: "daily_sol_cap" }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true }) });
     vi.stubGlobal("fetch", fetchMock);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     const { rerender } = render(
       <LocaleProvider>
@@ -302,11 +358,58 @@ describe("ui primitives", () => {
     );
     expect(screen.queryByRole("button", { name: /Open Sandbox Account \(Devnet\)/i })).toBeNull();
     act(() => openFaucetMenu());
-    await userEvent.click(screen.getByRole("button", { name: /Claim 100 test USDT/i }));
+
+    // Claim button states both USDT and SOL parts
+    const claimBtn = screen.getByRole("button", { name: /Claim 100 USDT \+ up to 0\.04 SOL/i });
+    await userEvent.click(claimBtn);
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(screen.getByText(/Daily SOL cap reached — retry tomorrow/i)).toBeInTheDocument();
+    expect(bump).not.toHaveBeenCalled();
+
+    // Retry when available succeeds
+    await userEvent.click(screen.getByRole("button", { name: /Daily SOL cap reached/i }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     expect(bump).toHaveBeenCalledTimes(1);
     expect(screen.getByText(/Sent — check your wallet/i)).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
+    warnSpy.mockRestore();
+  });
+
+  it("FaucetClaimButton 按钮文案同时写明 USDT 与 SOL，并清晰反馈 daily_sol_cap 与 cooldown 状态", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({ error: "daily_sol_cap" }) })
+      .mockResolvedValueOnce({ ok: false, status: 429, json: async () => ({ error: "cooldown" }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true }) });
+    vi.stubGlobal("fetch", fetchMock);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    walletState.publicKey = PublicKey.default;
+    walletState.connected = true;
+
+    render(
+      <LocaleProvider>
+        <FaucetClaimButton />
+      </LocaleProvider>
+    );
+
+    const btn = screen.getByRole("button", { name: /Claim 100 USDT \+ up to 0\.04 SOL/i });
+    expect(btn).toBeEnabled();
+
+    await userEvent.click(btn);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(screen.getByText(/Daily SOL cap reached — retry tomorrow/i)).toBeInTheDocument();
+
+    await userEvent.click(btn);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(screen.getByText(/Already claimed today — come back tomorrow/i)).toBeInTheDocument();
+
+    await userEvent.click(btn);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(bump).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Sent — check your wallet/i)).toBeInTheDocument();
+    expect(btn).toBeDisabled();
+    warnSpy.mockRestore();
   });
 
   it("Header 在未连接与已连接状态下均不渲染顶栏价格带（HeaderTape）且保留核心导航与钱包控件", async () => {

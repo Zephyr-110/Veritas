@@ -865,4 +865,105 @@ describe("Independent mobile layout & shell", () => {
     expect(mocks.wallet.connect).toHaveBeenCalledTimes(1);
     expect(mocks.wallet.select).not.toHaveBeenCalled();
   });
+
+  it("shows iOS Safari Phantom/Solflare browse deeplink guidance in MobileWalletSheet when no wallet is available", async () => {
+    const user = userEvent.setup();
+    const origUa = Object.getOwnPropertyDescriptor(window.navigator, "userAgent");
+    Object.defineProperty(window.navigator, "userAgent", {
+      configurable: true,
+      value:
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1",
+    });
+
+    try {
+      setLocale("zh");
+      mockMatchMedia(true);
+      mocks.wallet.wallets = [];
+
+      const { rerender } = render(
+        <LocaleProvider>
+          <ViewportProvider initialIsMobile={true}>
+            <AppShell>
+              <div>Body</div>
+            </AppShell>
+          </ViewportProvider>
+        </LocaleProvider>
+      );
+
+      await user.click(screen.getByTestId("mobile-connect-btn"));
+      const walletSheet = screen.getByTestId("mobile-wallet-sheet");
+      const guidance = within(walletSheet).getByTestId("ios-no-wallet-guidance");
+      expect(guidance).toHaveTextContent("请在 Phantom / Solflare 应用中打开本站");
+      expect(within(guidance).getByTestId("ios-open-in-phantom-link")).toHaveAttribute(
+        "href",
+        `https://phantom.app/ul/browse/${encodeURIComponent(window.location.href)}?ref=https://veritas.zephyr110.com`
+      );
+      expect(within(guidance).getByTestId("ios-open-in-solflare-link")).toHaveAttribute(
+        "href",
+        `https://solflare.com/ul/v1/browse/${encodeURIComponent(window.location.href)}?ref=${encodeURIComponent("https://veritas.zephyr110.com")}`
+      );
+
+      // Once inside a wallet in-app browser (provider installed), show the wallet list instead of guidance
+      mocks.wallet.wallets = [{ adapter: { name: "Phantom" }, readyState: "Installed" }];
+      rerender(
+        <LocaleProvider>
+          <ViewportProvider initialIsMobile={true}>
+            <AppShell>
+              <div>Body</div>
+            </AppShell>
+          </ViewportProvider>
+        </LocaleProvider>
+      );
+      expect(within(screen.getByTestId("mobile-wallet-sheet")).queryByTestId("ios-no-wallet-guidance")).toBeNull();
+      expect(
+        within(screen.getByTestId("mobile-wallet-sheet")).getByRole("button", { name: /Phantom/i })
+      ).toBeInTheDocument();
+
+      await user.keyboard("{Escape}");
+    } finally {
+      if (origUa) Object.defineProperty(window.navigator, "userAgent", origUa);
+    }
+  });
+
+  it("displays combined USDT + SOL claim copy and handles daily_sol_cap in MobileFaucetSheet", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({ error: "daily_sol_cap" }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true }) });
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      mocks.wallet.publicKey = PublicKey.default;
+      mocks.wallet.connected = true;
+      mockMatchMedia(true);
+
+      render(
+        <LocaleProvider>
+          <ViewportProvider initialIsMobile={true}>
+            <AppShell>
+              <div>Body</div>
+            </AppShell>
+          </ViewportProvider>
+        </LocaleProvider>
+      );
+
+      act(() => openFaucetMenu());
+      const sheet = screen.getByTestId("mobile-faucet-sheet");
+      const claimBtn = within(sheet).getByRole("button", {
+        name: /Claim 100 USDT \+ up to 0\.04 SOL/i,
+      });
+      await user.click(claimBtn);
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      expect(within(sheet).getByText(/Daily SOL cap reached — retry tomorrow/i)).toBeInTheDocument();
+
+      await user.click(within(sheet).getByRole("button", { name: /Daily SOL cap reached/i }));
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+      expect(within(sheet).getByText(/Sent — check your wallet/i)).toBeInTheDocument();
+
+      await user.keyboard("{Escape}");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

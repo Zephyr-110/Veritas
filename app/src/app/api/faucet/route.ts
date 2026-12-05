@@ -1,15 +1,23 @@
 import { readFileSync, writeFileSync } from "fs";
-import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import {
-  getAccount,
-  getMint,
-  getOrCreateAssociatedTokenAccount,
-  transfer,
+  createAssociatedTokenAccountIdempotentInstruction,
+  createTransferInstruction,
 } from "@solana/spl-token";
+import {
+  Connection,
+  Keypair,
+  PublicKey,
+  SystemProgram,
+  Transaction,
+  TransactionInstruction,
+} from "@solana/web3.js";
 import { DEFAULT_COLLATERAL_MINT } from "@/lib/constants";
+import { ataOf, fetchMintMeta, unpackAmount } from "@/lib/tokens";
 import {
   acquireAddressLock,
+  checkDailySolCap,
   extractClientIp,
+  recordDailySol,
   releaseAddressLock,
 } from "@/lib/sandbox-faucet-guard";
 import {
@@ -22,6 +30,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const CLAIM_AMOUNT = 100n;
+const ATA_RENT_LAMPORTS = 2_039_280;
+const FEE_BUFFER_LAMPORTS = 50_000;
 const COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const BURST_WINDOW_MS = 60_000;
 const BURST_LIMIT = 10;
@@ -32,6 +42,13 @@ function envPositiveInt(name: string, fallback: number): number {
   if (!raw) return fallback;
   const n = Number(raw);
   return Number.isSafeInteger(n) && n >= 0 ? n : fallback;
+}
+
+function envNumber(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
 type ClaimState = Record<string, number>;
@@ -78,7 +95,9 @@ export async function POST(req: Request) {
   }
   let keepCooldown = false;
   try {
-    const res = await claim(address, keypairPath, ip, ipDailyLimit);
+    const res = await claim(address, keypairPath, ip, ipDailyLimit, () => {
+      keepCooldown = true;
+    });
     if (res.ok) keepCooldown = true;
     return res;
   } finally {
@@ -86,7 +105,13 @@ export async function POST(req: Request) {
   }
 }
 
-async function claim(address: string, keypairPath: string, ip: string, ipDailyLimit: number) {
+async function claim(
+  address: string,
+  keypairPath: string,
+  ip: string,
+  ipDailyLimit: number,
+  onTxAttempt: () => void
+) {
   const statePath = process.env.FAUCET_STATE_PATH ?? "/tmp/veritas-faucet.json";
   const state = loadState(statePath);
   const now = Date.now();
@@ -103,8 +128,17 @@ async function claim(address: string, keypairPath: string, ip: string, ipDailyLi
     return Response.json({ error: "ip_limit" }, { status: 429 });
   }
 
-  const secret = Uint8Array.from(JSON.parse(readFileSync(keypairPath, "utf8")) as number[]);
-  const payer = Keypair.fromSecretKey(secret);
+  const targetSolLamports = Math.round(envNumber("SANDBOX_FAUCET_SOL_AMOUNT", 0.04) * 1e9);
+  const dailySolCapLamports = Math.round(envNumber("SANDBOX_FAUCET_DAILY_SOL_CAP", 2) * 1e9);
+
+  let payer: Keypair;
+  try {
+    const secret = Uint8Array.from(JSON.parse(readFileSync(keypairPath, "utf8")) as number[]);
+    payer = Keypair.fromSecretKey(secret);
+  } catch {
+    return Response.json({ error: "failed" }, { status: 500 });
+  }
+
   const rpc = (
     process.env.FAUCET_RPC_URL ||
     process.env.SOLANA_RPC ||
@@ -115,44 +149,172 @@ async function claim(address: string, keypairPath: string, ip: string, ipDailyLi
   const mint = new PublicKey(DEFAULT_COLLATERAL_MINT);
   const recipient = new PublicKey(address);
 
-  // The public devnet RPC rate-limits this box's IP in bursts; retry the
-  // whole flow once. Before the retry, check the destination balance: if a
-  // transfer already landed despite the error, do not send twice.
-  let baseline: bigint | null = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const recordSuccess = (solBudgetSpent: number) => {
+    const updated = loadState(statePath);
+    updated[address] = Date.now();
+    recordRateLimit("faucet-ip-day", ip, COOLDOWN_MS);
+    recordDailySol(solBudgetSpent);
     try {
-      const mintInfo = await getMint(connection, mint);
-      const amount = CLAIM_AMOUNT * 10n ** BigInt(mintInfo.decimals);
-      const source = await getOrCreateAssociatedTokenAccount(connection, payer, mint, payer.publicKey);
-      const sourceInfo = await getAccount(connection, source.address);
-      if (sourceInfo.amount < amount) {
+      writeFileSync(statePath, JSON.stringify(updated));
+    } catch {
+      // state persistence is best-effort; the transfer already happened
+    }
+  };
+
+  // The public devnet RPC rate-limits this box's IP in bursts; retry the
+  // whole flow once. Before the retry, check the previous signature and the
+  // destination balance: if the atomic transfer already landed despite the
+  // error, do not send twice.
+  let baselineUsdt: bigint | null = null;
+  let lastSig: string | null = null;
+  let lastSolBudget = 0;
+  let lastNeedSol = 0;
+  let lastUsdtAmount = 0n;
+  let lastUsdtDecimals = 6;
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      if (attempt > 0 && lastSig) {
+        const st = await connection.getSignatureStatus(lastSig, {
+          searchTransactionHistory: true,
+        });
+        if (
+          st.value &&
+          st.value.err === null &&
+          (st.value.confirmationStatus === "confirmed" ||
+            st.value.confirmationStatus === "finalized")
+        ) {
+          const settledLamports = await connection.getBalance(recipient, "confirmed");
+          recordSuccess(lastSolBudget);
+          return Response.json({
+            ok: true,
+            signature: lastSig,
+            solLamports: settledLamports,
+            solTopUpLamports: lastNeedSol,
+            usdtAmount: lastUsdtAmount.toString(),
+            usdtDecimals: lastUsdtDecimals,
+          });
+        }
+      }
+
+      const meta = await fetchMintMeta(connection, mint);
+      const usdtAmount = CLAIM_AMOUNT * 10n ** BigInt(meta.decimals);
+      const destAta = ataOf(mint, recipient, meta.tokenProgram);
+      const sourceAta = ataOf(mint, payer.publicKey, meta.tokenProgram);
+
+      const [lamports, destAtaInfo] = await Promise.all([
+        connection.getBalance(recipient, "confirmed"),
+        connection.getAccountInfo(destAta, "confirmed"),
+      ]);
+      const usdtAtoms = unpackAmount(destAta, destAtaInfo, meta.tokenProgram);
+      const needSol = lamports < targetSolLamports ? targetSolLamports - lamports : 0;
+      const needAta = !destAtaInfo;
+      const solBudget = needSol + (needAta ? ATA_RENT_LAMPORTS : 0);
+
+      if (baselineUsdt === null) baselineUsdt = usdtAtoms;
+      if (attempt > 0 && usdtAtoms >= baselineUsdt + usdtAmount) {
+        // previous attempt's atomic transfer landed; fall through to success
+        recordSuccess(lastSolBudget);
+        return Response.json({
+          ok: true,
+          signature: lastSig,
+          solLamports: lamports,
+          solTopUpLamports: lastNeedSol,
+          usdtAmount: usdtAmount.toString(),
+          usdtDecimals: meta.decimals,
+        });
+      }
+
+      if (!checkDailySolCap(solBudget, dailySolCapLamports)) {
+        return Response.json({ error: "daily_sol_cap" }, { status: 503 });
+      }
+
+      const [payerLamports, sourceInfo] = await Promise.all([
+        connection.getBalance(payer.publicKey, "confirmed"),
+        connection.getAccountInfo(sourceAta, "confirmed"),
+      ]);
+      if (payerLamports < solBudget + FEE_BUFFER_LAMPORTS) {
         return Response.json({ error: "empty" }, { status: 503 });
       }
-      const dest = await getOrCreateAssociatedTokenAccount(connection, payer, mint, recipient);
-      let already = 0n;
-      try {
-        already = (await getAccount(connection, dest.address)).amount;
-      } catch {
-        already = 0n;
+      const sourceBalance = unpackAmount(sourceAta, sourceInfo, meta.tokenProgram);
+      if (sourceBalance < usdtAmount) {
+        return Response.json({ error: "empty" }, { status: 503 });
       }
-      if (baseline === null) baseline = already;
-      if (attempt > 0 && already >= baseline + amount) {
-        // previous attempt's transfer landed; fall through to success
-      } else {
-        await transfer(connection, payer, source.address, dest.address, payer.publicKey, amount);
+
+      const ixs: TransactionInstruction[] = [];
+      if (needSol > 0) {
+        ixs.push(
+          SystemProgram.transfer({
+            fromPubkey: payer.publicKey,
+            toPubkey: recipient,
+            lamports: needSol,
+          })
+        );
       }
-      const updated = loadState(statePath);
-      updated[address] = Date.now();
-      recordRateLimit("faucet-ip-day", ip, COOLDOWN_MS);
-      try {
-        writeFileSync(statePath, JSON.stringify(updated));
-      } catch {
-        // state persistence is best-effort; the transfer already happened
+      if (needAta) {
+        ixs.push(
+          createAssociatedTokenAccountIdempotentInstruction(
+            payer.publicKey,
+            destAta,
+            recipient,
+            mint,
+            meta.tokenProgram
+          )
+        );
       }
-      return Response.json({ ok: true });
+      ixs.push(
+        createTransferInstruction(
+          sourceAta,
+          destAta,
+          payer.publicKey,
+          usdtAmount,
+          [],
+          meta.tokenProgram
+        )
+      );
+
+      onTxAttempt();
+      lastSolBudget = solBudget;
+      lastNeedSol = needSol;
+      lastUsdtAmount = usdtAmount;
+      lastUsdtDecimals = meta.decimals;
+
+      const latest = await connection.getLatestBlockhash("confirmed");
+      const tx = new Transaction();
+      tx.feePayer = payer.publicKey;
+      tx.recentBlockhash = latest.blockhash;
+      tx.add(...ixs);
+      tx.sign(payer);
+
+      lastSig = await connection.sendRawTransaction(tx.serialize(), {
+        skipPreflight: false,
+        preflightCommitment: "confirmed",
+        maxRetries: 3,
+      });
+      const conf = await connection.confirmTransaction(
+        {
+          signature: lastSig,
+          blockhash: latest.blockhash,
+          lastValidBlockHeight: latest.lastValidBlockHeight,
+        },
+        "confirmed"
+      );
+      if (conf.value.err) {
+        throw new Error("tx_failed");
+      }
+
+      recordSuccess(solBudget);
+      return Response.json({
+        ok: true,
+        signature: lastSig,
+        solLamports: lamports + needSol,
+        solTopUpLamports: needSol,
+        usdtAmount: usdtAmount.toString(),
+        usdtDecimals: meta.decimals,
+      });
     } catch {
       if (attempt === 0) {
-        await new Promise((resolve) => setTimeout(resolve, 2500));
+        await new Promise((resolve) => setTimeout(resolve, 1500));
         continue;
       }
       return Response.json({ error: "failed" }, { status: 500 });

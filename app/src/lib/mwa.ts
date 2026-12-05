@@ -228,6 +228,19 @@ export function buildPhantomBrowseUrl(
   return `https://phantom.app/ul/browse/${encodeURIComponent(resolvedUrl)}?ref=${ref}`;
 }
 
+export function buildSolflareBrowseUrl(
+  targetUrl?: string,
+  ref: string = VERITAS_MWA_IDENTITY.uri
+): string {
+  const resolvedUrl =
+    targetUrl && targetUrl.trim()
+      ? targetUrl.trim()
+      : typeof window !== "undefined" && window.location?.href
+        ? window.location.href
+        : VERITAS_MWA_IDENTITY.uri;
+  return `https://solflare.com/ul/v1/browse/${encodeURIComponent(resolvedUrl)}?ref=${encodeURIComponent(ref)}`;
+}
+
 export function resolveMwaIdentity(): { name: string; uri: string; icon: string } {
   let uri: string = VERITAS_MWA_IDENTITY.uri;
   if (typeof window !== "undefined" && window.location?.protocol === "https:" && window.location.host) {
@@ -621,6 +634,32 @@ export function isAndroidBrowser(userAgent?: string | null): boolean {
   if (!userAgent) return false;
   if (!/android/i.test(userAgent)) return false;
   return !isAndroidWebView(userAgent) || isSolanaMobileWebShell(userAgent);
+}
+
+/**
+ * Detects iOS / iPadOS browsers (Safari and WebKit browsers where Solana wallet
+ * browser extensions are unavailable and users must open the site inside a wallet
+ * app via browse Universal Links).
+ */
+export function isIosBrowser(
+  userAgent?: string | null,
+  maxTouchPoints?: number
+): boolean {
+  const ua =
+    userAgent !== undefined
+      ? userAgent
+      : typeof navigator !== "undefined"
+        ? navigator.userAgent
+        : "";
+  if (!ua) return false;
+  if (/iPhone|iPad|iPod/i.test(ua)) return true;
+  const touchPoints =
+    maxTouchPoints !== undefined
+      ? maxTouchPoints
+      : typeof navigator !== "undefined"
+        ? navigator.maxTouchPoints ?? 0
+        : 0;
+  return /Macintosh/i.test(ua) && touchPoints > 1;
 }
 
 export function isMobileUserAgentString(userAgent?: string | null): boolean {

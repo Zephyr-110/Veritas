@@ -42,6 +42,8 @@ import {
 } from "@/lib/errors";
 import {
   buildPhantomBrowseUrl,
+  buildSolflareBrowseUrl,
+  isIosBrowser,
   isPhantomMwaReauthRejectedError,
   markUserWalletSelect,
 } from "@/lib/mwa";
@@ -737,6 +739,45 @@ export function WalletButton() {
   );
 }
 
+export function IosNoWalletGuidance({ compact = false }: { compact?: boolean }) {
+  const phantomBrowseUrl = buildPhantomBrowseUrl();
+  const solflareBrowseUrl = buildSolflareBrowseUrl();
+  const linkH = compact ? "h-9" : "h-10";
+  return (
+    <div
+      data-testid="ios-no-wallet-guidance"
+      className="stack-3 border border-[var(--hair)] bg-[var(--seg-bg)] p-4"
+    >
+      <div className="text-sm font-medium text-white">
+        <StableText k="wallet.iosNoWalletTitle" block />
+      </div>
+      <p className="text-xs leading-relaxed text-zinc-400">
+        <StableText k="wallet.iosNoWalletBody" block />
+      </p>
+      <div className="stack-2">
+        <a
+          href={phantomBrowseUrl}
+          rel="noopener noreferrer"
+          data-testid="ios-open-in-phantom-link"
+          className={`btn-primary inline-flex ${linkH} w-full items-center justify-center gap-1.5 px-3 text-xs font-semibold`}
+        >
+          <StableText k="mwa.phantomOpenInApp" align="center" />
+          <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden />
+        </a>
+        <a
+          href={solflareBrowseUrl}
+          rel="noopener noreferrer"
+          data-testid="ios-open-in-solflare-link"
+          className={`btn-ghost inline-flex ${linkH} w-full items-center justify-center gap-1.5 px-3 text-xs font-medium`}
+        >
+          <StableText k="mwa.solflareOpenInApp" align="center" />
+          <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden />
+        </a>
+      </div>
+    </div>
+  );
+}
+
 export function WalletConnectModal() {
   const [isOpen, setOpen] = useWalletModalState();
   const { wallet, wallets, connected, connecting, select, connect } = useWallet();
@@ -828,6 +869,8 @@ export function WalletConnectModal() {
               ))}
             </div>
           </div>
+        ) : isIosBrowser() ? (
+          <IosNoWalletGuidance compact />
         ) : (
           <div className="stack-3 border border-[var(--hair)] bg-[var(--seg-bg)] p-4">
             <div className="text-sm font-medium text-white">
@@ -1033,7 +1076,9 @@ export function HeaderFaucet({ popoverAlign = "right" }: { popoverAlign?: "right
     useGuestSession();
   const { bump } = useRefresh();
   const [open, setOpen] = useState(faucetMenuOpen);
-  const [state, setState] = useState<"idle" | "busy" | "done" | "cooldown" | "unavailable">("idle");
+  const [state, setState] = useState<
+    "idle" | "busy" | "done" | "cooldown" | "solCap" | "unavailable"
+  >("idle");
   const wrapRef = useRef<HTMLDivElement>(null);
   const clearErrorRef = useRef(clearError);
   clearErrorRef.current = clearError;
@@ -1083,7 +1128,13 @@ export function HeaderFaucet({ popoverAlign = "right" }: { popoverAlign?: "right
       } else {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         if (data.error) console.warn("Faucet", data.error);
-        setState(data.error === "cooldown" ? "cooldown" : "unavailable");
+        setState(
+          data.error === "cooldown"
+            ? "cooldown"
+            : data.error === "daily_sol_cap"
+              ? "solCap"
+              : "unavailable"
+        );
       }
     } catch {
       setState("unavailable");
@@ -1095,9 +1146,11 @@ export function HeaderFaucet({ popoverAlign = "right" }: { popoverAlign?: "right
       ? "help.q2Claimed"
       : state === "cooldown"
         ? "help.q2Cooldown"
-        : state === "unavailable"
-          ? "help.q2Unavailable"
-          : "help.q2Claim";
+        : state === "solCap"
+          ? "help.q2SolCap"
+          : state === "unavailable"
+            ? "help.q2Unavailable"
+            : "help.q2Claim";
 
   return (
     <div ref={wrapRef} className="relative">
@@ -1178,7 +1231,7 @@ export function HeaderFaucet({ popoverAlign = "right" }: { popoverAlign?: "right
                 <span className="font-medium text-white">
                   <StableText k="nav.faucetUsdtTitle" />
                 </span>
-                <span className="num shrink-0 text-[11px] text-zinc-400">100 / 24h</span>
+                <span className="num shrink-0 text-[11px] text-zinc-400">1× / 24h</span>
               </div>
               <p className="text-xs leading-relaxed text-zinc-400">
                 <StableText k="nav.faucetUsdtDesc" block />
