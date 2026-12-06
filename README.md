@@ -52,7 +52,7 @@ $$L_{\text{eff}} = L_0 \sqrt{T - t}$$
 
 As expiry $T$ approaches, effective pool depth shrinks smoothly and released inventory accrues to LPs via per-share cumulative checkpoints (`cum_yes_per_share`, `cum_no_per_share`). Swaps apply a **dynamic per-leg fee** starting at **0.50% (50 bps)** when a market opens and rising toward **3.00% (300 bps)** as expiry approaches — anchored on the 15-minute market (shorter markets climb faster, longer markets slower) — accruing 100% to active LPs with zero protocol take.
 
-### 3. Trustless Chainlink OCR2 Settlement & Snapshot Backstop
+### 3. On-Chain Verified Chainlink OCR2 Settlement & Snapshot Backstop
 Every market binds to an allowlisted Chainlink OCR2 `State` account (`decimals == 8`), a target `threshold`, a comparison direction (`settle_above`), and an expiry (`end_ts`).
 
 After expiry, anyone can submit two raw Chainlink OCR2 `transmit` payloads (`pre` and `post`) to `resolve_market`:
